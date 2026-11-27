@@ -79,7 +79,8 @@ async def test_pending_visibility_cannot_leak_overlays_or_stale_review_cards(mon
     overlay = SimpleNamespace(build_retrieve_context=AsyncMock(side_effect=AssertionError("old overlay leaked")))
     monkeypatch.setattr(memories, "_tenant_domain_schema", AsyncMock(return_value="configured-domain"))
     monkeypatch.setattr(memories, "get_domain_schema", lambda _: overlay)
-    reviews = AsyncMock(side_effect=AssertionError("old reviews leaked"))
+    reviews = (AsyncMock(return_value=[]) if state == "unavailable" and partial
+               else AsyncMock(side_effect=AssertionError("old reviews leaked")))
     clarifications = AsyncMock(side_effect=AssertionError("old clarification leaked"))
     monkeypatch.setattr(memories, "list_source_reviews", reviews)
     monkeypatch.setattr(memories, "_pop_next_clarification", clarifications)
@@ -99,7 +100,10 @@ async def test_pending_visibility_cannot_leak_overlays_or_stale_review_cards(mon
     assert ("Unrelated exam" in response.system_prompt_addition) is partial
     assert response.source_reviews == [] and response.clarification is None and response.clarification_question is None
     overlay.build_retrieve_context.assert_not_awaited()
-    reviews.assert_not_awaited()
+    if state == "unavailable" and partial:
+        reviews.assert_awaited_once()
+    else:
+        reviews.assert_not_awaited()
     clarifications.assert_not_awaited()
     if format == "json":
         import json

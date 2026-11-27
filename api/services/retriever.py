@@ -61,6 +61,7 @@ from api.services.quota_manager import QuotaManager
 from api.services.runtime_fact_visibility import unresolved_runtime_predicate
 from api.services.runtime_preference_routing import target_release_enabled
 from api.services.runtime_withholding import RuntimeHold, read_runtime_hold
+from api.services.source_review_service import intent_for, view_review
 from api.tasks.retrieval_tasks import update_memory_accesses
 from sqlalchemy.orm import aliased
 
@@ -342,9 +343,10 @@ class RetrieverService:
         """A completed extraction is not resolution of its retained correction.
 
         Run in the final read snapshot, after winner projection, even on cache
-        hits or empty nominations. No validated target exists: withhold service
-        records in the same category and exact source scope, not a guessed field.
-        Do not turn a service candidate into a verified-user review card.
+        hits or empty nominations. Typed reviews follow declared preference
+        identity. Legacy corrections follow category and source-event scope.
+        Client source reviews also need this guard: a retained review is not
+        permission to deliver the previous context as an answer to the new one.
         """
         tenant, proxy = self._as_uuid(args["tenant_id"]), self._as_uuid(owner)
         pending = select(PendingExtractionCandidate.id).join(MemorySourceEvent,
@@ -353,16 +355,67 @@ class RetrieverService:
             PendingExtractionCandidate.proxy_user_id == proxy,
             PendingExtractionCandidate.status == "pending",
             PendingExtractionCandidate.candidate_reason == "source_decision_pending",
-            PendingExtractionCandidate.metadata_json["extraction_evidence"]["source_decision"]["reason_codes"].contains(
-                ["source_correction_unresolved"]),
+            or_(
+                and_(MemorySourceEvent.writer_id.is_not(None),
+                    PendingExtractionCandidate.metadata_json["extraction_evidence"]["source_decision"]["reason_codes"].contains(
+                        ["source_correction_unresolved"])),
+                and_(MemorySourceEvent.writer_id.is_(None),
+                    PendingExtractionCandidate.metadata_json["extraction_evidence"]["source_review"]["kind"].astext
+                    == "restate_source"),
+            ),
             MemorySourceEvent.tenant_id == tenant,
             MemorySourceEvent.proxy_user_id == proxy,
-            MemorySourceEvent.writer_id.is_not(None),
         )
         categories = [c.lower() for c in args.get("categories") or []]
         if categories:
             pending = pending.where(PendingExtractionCandidate.category.in_(categories))
-        if not await self.session.scalar(select(pending.exists())):
+        pending_fingerprint = PendingExtractionCandidate.metadata_json[
+            "extraction_evidence"]["preference_fingerprint"].astext
+        legacy_pending = pending.where(pending_fingerprint.is_(None))
+        legacy_hold = await self.session.scalar(select(legacy_pending.exists()))
+
+        held_keys = set()
+        context = args.get("preference_context") or self.last_discovered_preference_context
+        if context is not None and (not categories or "preference" in categories):
+            keys_by_fingerprint = {
+                preference_fingerprint(key, context.applicability): key
+                for key in context.property_keys
+            }
+            # A global review applies to a contextual read when that read
+            # actually selected the global value as its fallback.
+            for memory in candidates:
+                declaration = preference_declaration(memory.provenance)
+                if declaration is not None and declaration.applicability.kind == "global":
+                    keys_by_fingerprint[preference_fingerprint(
+                        declaration.property_key, declaration.applicability
+                    )] = declaration.property_key
+            matching = await self.session.scalars(pending.with_only_columns(PendingExtractionCandidate).where(
+                pending_fingerprint.in_(keys_by_fingerprint),
+            ))
+            reviews = matching.all()
+            target_ids = {
+                self._as_uuid(intent["target_memory_id"])
+                for review in reviews
+                if (intent := intent_for(review)) and intent.get("target_memory_id")
+            }
+            targets = {}
+            if target_ids:
+                targets = {str(target.id): target for target in (await self.session.scalars(
+                    select(Memory).where(Memory.id.in_(target_ids), Memory.proxy_user_id == proxy)
+                    .execution_options(populate_existing=True)
+                )).all()}
+            # Validate in the same final snapshot as the selected winners.
+            # Router-side cleanup happens after prompt construction and cannot
+            # release an obsolete hold in this response.
+            now = datetime.now(UTC)
+            held_keys = {
+                keys_by_fingerprint[review.metadata_json["extraction_evidence"]["preference_fingerprint"]]
+                for review in reviews
+                if view_review(review, targets.get((intent_for(review) or {}).get("target_memory_id")), now=now)
+                is not None
+            }
+
+        if not legacy_hold and not held_keys:
             return candidates
         # Preserve any broader withholding decision established earlier.
         if self.last_memory_visibility is None or self.last_memory_visibility.scope == "affected_context":
@@ -370,17 +423,27 @@ class RetrieverService:
         self.last_is_degraded, self.last_cache_hit = True, False
         self.last_preference_decisions = []
         self.last_preference_scope_request = None
-        if not candidates:
-            return []
+        if held_keys:
+            # A scoped hold must also prevent delivery of a global fallback.
+            candidates = [memory for memory in candidates
+                if (declaration := preference_declaration(memory.provenance)) is None
+                or declaration.property_key not in held_keys]
+        if not legacy_hold or not candidates:
+            return candidates
         current_source = aliased(MemorySourceEvent)
         blocked = select(Memory.id).join(current_source, current_source.id == Memory.source_event_id).where(
             Memory.id.in_([self._as_uuid(m.id) for m in candidates]),
             Memory.proxy_user_id == proxy,
             current_source.tenant_id == tenant,
             current_source.proxy_user_id == proxy,
-            current_source.writer_id.is_not(None),
-            pending.where(PendingExtractionCandidate.category == Memory.category,
-                MemorySourceEvent.scope == current_source.scope).correlate(Memory, current_source).exists(),
+            legacy_memory_predicate(),
+            legacy_pending.where(PendingExtractionCandidate.category == Memory.category,
+                MemorySourceEvent.scope == current_source.scope,
+                # Keep client reviews from suppressing registered service facts.
+                or_(
+                    and_(MemorySourceEvent.writer_id.is_not(None), current_source.writer_id.is_not(None)),
+                    and_(MemorySourceEvent.writer_id.is_(None), current_source.writer_id.is_(None)),
+                )).correlate(Memory, current_source).exists(),
         )
         blocked_ids = {str(value) for value in (await self.session.scalars(blocked)).all()}
         return [m for m in candidates if m.id not in blocked_ids]

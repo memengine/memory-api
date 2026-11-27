@@ -1598,6 +1598,8 @@ class ConflictResolver:
                 ).with_for_update().execution_options(populate_existing=True)).scalar_one_or_none() if ledger is not None and ledger.active_memory_id else None
                 reason = transition_reason(declaration, ledger, target)
             if ((choice_operations and reason not in {"WITHHOLD", "REAFFIRM", "DEDUP"})
+                or (not choice_operations and declaration.commitment == "replacement"
+                    and reason == "preference_target_stale")
                 or (not choice_operations and declaration.choice_state == "current_choice_unresolved"
                     and reason not in {"WITHHOLD", "preference_requires_review"})):
                 self.last_preference_choices_rejected[reason] = self.last_preference_choices_rejected.get(reason, 0) + 1

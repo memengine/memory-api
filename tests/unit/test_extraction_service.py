@@ -89,7 +89,7 @@ async def test_extract_filters_and_returns_result(tmp_path: Path) -> None:
                     {
                         "content": "I prefer concise Python-first explanations.",
                         "evidence_turns": [0],
-                        "evidence_spans": [{"turn_index": 0, "quote": "I prefer concise Python-first explanations."}],
+                        "evidence_spans": [{"turn_index": 0, "quote": "Remember I prefer concise Python-first explanations."}],
                         "category": "preference",
                         "importance_score": 8.0,
                         "confidence": 0.92,
@@ -134,7 +134,7 @@ async def test_extract_filters_and_returns_result(tmp_path: Path) -> None:
     assert result.provider_used == "test"
     assert (
         result.memories_to_store[0].content
-        == "I prefer concise Python-first explanations."
+        == "Remember I prefer concise Python-first explanations."
     )
     response_format = llm.calls[0]["response_format"]
     assert isinstance(response_format, JSONSchemaResponseFormat)
@@ -367,7 +367,7 @@ async def test_extract_keeps_memory_from_mixed_question_and_declaration(
                     "memories": [
                         {
                             "content": "I now keep the spare office key in the locked cabinet by my desk.",
-                            "evidence_spans": [{"turn_index": 0, "quote": "I now keep the spare office key in the locked cabinet by my desk."}],
+                            "evidence_spans": [{"turn_index": 0, "quote": "Can you recommend a key label? I now keep the spare office key in the locked cabinet by my desk."}],
                             "category": "fact",
                             "importance_score": 5.0,
                             "confidence": 0.8,
@@ -396,6 +396,7 @@ async def test_extract_keeps_memory_from_mixed_question_and_declaration(
     )
 
     assert result.memories_extracted == 1
+    assert result.memories_to_store[0].content == "Can you recommend a key label? I now keep the spare office key in the locked cabinet by my desk."
     assert result.memories_filtered == 0
     assert result.extraction_metadata["candidate_validation"]["rejection_counts"] == {}
 
@@ -1846,7 +1847,7 @@ async def test_short_conversation_skips_compositional_prepass(tmp_path: Path) ->
                     {
                         "content": "I prefer concise Python-first explanations.",
                         "evidence_turns": [0],
-                        "evidence_spans": [{"turn_index": 0, "quote": "I prefer concise Python-first explanations."}],
+                        "evidence_spans": [{"turn_index": 0, "quote": "Remember I prefer concise Python-first explanations."}],
                         "category": "preference",
                         "importance_score": 8.0,
                         "confidence": 0.92,
@@ -1874,6 +1875,7 @@ async def test_short_conversation_skips_compositional_prepass(tmp_path: Path) ->
     assert len(llm.calls) == 1
     assert "pass 1" not in llm.calls[0]["system_prompt"]
     assert result.memories_extracted == 1
+    assert result.memories_to_store[0].content == "Remember I prefer concise Python-first explanations."
 
 
 @pytest.mark.asyncio

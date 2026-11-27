@@ -104,15 +104,8 @@ def test_refused_first_target_command_does_not_persist_empty_claim(operation, sc
     assert all(stmt.column_descriptions[0]['entity'] is MemoryClaim for stmt in session.statements)
     resolver._store_new_memory.assert_not_called()
     resolver._archive_memory.assert_not_called()
-    if operation == 'replacement':
-        assert resolver.last_pending_candidates
-        evidence = resolver.last_pending_candidates[0].validated_evidence
-        assert evidence['source_review']['target_memory_id'] is None
-        assert evidence['source_review']['target_version'] is None
-        assert evidence['source_decision']['reason_codes'] == ['preference_target_stale']
-    else:
-        assert resolver.last_preference_choices_rejected == {'preference_target_stale': 2}
-        assert not resolver.last_pending_candidates
+    assert resolver.last_preference_choices_rejected == {'preference_target_stale': 2}
+    assert not resolver.last_pending_candidates
     for stmt in session.statements:
         sql = str(stmt.compile(dialect=postgresql.dialect()))
         assert 'FOR UPDATE' in sql
@@ -146,7 +139,12 @@ def test_existing_ledger_rejection_keeps_winner_and_lock_order(damage):
     assert not any(isinstance(stmt, Insert) for stmt in session.statements)
     resolver._archive_memory.assert_not_called()
     resolver._store_new_memory.assert_not_called()
-    assert resolver.last_pending_candidates
+    if damage == 'authority':
+        assert resolver.last_pending_candidates
+        assert not resolver.last_preference_choices_rejected
+    else:
+        assert not resolver.last_pending_candidates
+        assert resolver.last_preference_choices_rejected == {'preference_target_stale': 1}
 
 
 def test_new_store_retains_first_writer_upsert_and_applies():
@@ -214,4 +212,25 @@ def test_preexisting_empty_ledger_is_not_deleted_or_recreated_on_refusal():
     assert apply(resolver, claim) == []
     assert session.ledger is ledger and vars(ledger) == before
     assert len(session.statements) == 1 and isinstance(session.statements[0], Select)
-    assert resolver.last_pending_candidates
+    assert not resolver.last_pending_candidates
+    assert resolver.last_preference_choices_rejected == {'preference_target_stale': 1}
+
+
+def test_fresh_assertion_conflict_still_creates_a_review_for_current_winner():
+    original = declaration()
+    target = Memory(id=uuid.uuid4(), proxy_user_id=uuid.uuid4(), user_id=uuid.uuid4(),
+                    content=original.quote, category=MemoryCategory.preference, is_archived=False,
+                    metadata_json={'provenance': {'extraction_evidence': {
+                        'explicit_preference_v1': original.model_dump(mode='json')}}})
+    ledger = NS(active_memory_id=target.id, active_value=original.value, status='active',
+                authority_priority=20)
+    incoming = declaration(value='Go', quote='Use Go for examples.')
+    resolver = writer(ClaimSession(uuid.uuid4(), target.proxy_user_id, ledger, target), incoming)
+    assert apply(resolver, incoming) == []
+    assert len(resolver.last_pending_candidates) == 1
+    evidence = resolver.last_pending_candidates[0].validated_evidence
+    assert evidence['source_decision']['reason_codes'] == ['preference_conflict']
+    assert evidence['source_review']['target_memory_id'] == str(target.id)
+    assert not resolver.last_preference_choices_rejected
+    resolver._store_new_memory.assert_not_called()
+    resolver._archive_memory.assert_not_called()

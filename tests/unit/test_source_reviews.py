@@ -223,6 +223,61 @@ async def test_read_is_bounded_redeliverable_and_never_consumes_review():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("format", ["json", "xml", "bullets"])
+@pytest.mark.parametrize("historical", [False, True])
+async def test_affected_context_hold_exposes_checked_review_outside_trusted_context(monkeypatch, format, historical):
+    from unittest.mock import AsyncMock
+
+    from api.routers import memories
+    from api.schemas.requests import MemoryRetrieveRequest
+    from api.schemas.responses import MemoryVisibility
+    from api.services.context_builder import ContextBuilder
+
+    target = make_existing_memory()
+    target.content = "SENTINEL_CURRENT_FOR_HUMAN_REVIEW_ONLY"
+    candidate = candidate_for(target)
+    candidate.content = "SENTINEL_PENDING_MUST_NOT_BECOME_CONTEXT"
+
+    class Rows:
+        def __init__(self, rows): self.rows = rows
+        def scalars(self): return self
+        def all(self): return self.rows
+
+    session = SimpleNamespace(execute=AsyncMock(side_effect=[Rows([candidate]), Rows([target])]),
+        run_sync=AsyncMock(return_value=[]), commit=AsyncMock())
+    monkeypatch.setattr(memories, "_tenant_domain_schema", AsyncMock(return_value=None))
+    legacy = AsyncMock(side_effect=AssertionError("hold must not pop legacy clarification"))
+    monkeypatch.setattr(memories, "_pop_next_clarification", legacy)
+    monkeypatch.setattr(memories, "RetrievalFeedbackService", lambda **_: SimpleNamespace(
+        log_retrieval=AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4()))))
+    visibility = MemoryVisibility(state="unavailable", scope="affected_context")
+    service = SimpleNamespace(retrieve=AsyncMock(return_value=[]), last_cache_hit=False,
+        last_memory_visibility=visibility, last_is_degraded=True)
+    response = await memories.retrieve_memories(_request(), MemoryRetrieveRequest(
+        external_user_id="synthetic", query="current?", format=format,
+        as_of=datetime.now(UTC) - timedelta(days=1) if historical else None), service,
+        SimpleNamespace(resolve=AsyncMock(return_value=SimpleNamespace(id=candidate.proxy_user_id))),
+        ContextBuilder(), AsyncMock(), session, str(candidate.tenant_id))
+    assert response.data == [] and response.memory_visibility == visibility and response.is_degraded
+    if historical:
+        assert response.source_reviews == []
+        session.execute.assert_not_awaited()
+        session.commit.assert_not_awaited()
+        return
+    assert response.source_reviews == [view_review(candidate, target, now=datetime.now(UTC))]
+    assert response.source_reviews[0].current_memory_content == target.content
+    assert response.source_reviews[0].version == review_version(candidate)
+    assert target.content not in response.system_prompt_addition
+    assert candidate.content not in response.system_prompt_addition
+    assert candidate.status == "pending" and not target.is_archived
+    session.commit.assert_not_awaited()
+    legacy.assert_not_awaited()
+    query = session.execute.call_args_list[0].args[0]
+    assert candidate.tenant_id in query.compile().params.values()
+    assert candidate.proxy_user_id in query.compile().params.values()
+
+
+@pytest.mark.asyncio
 async def test_review_answer_requires_write_permission():
     from starlette.responses import Response
 

@@ -7,7 +7,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
@@ -34,19 +34,24 @@ from api.routers.common import get_request_id, utc_now
 from api.routers.memories import (
     _memory_to_data,
     add_memories,
+    answer_source_review,
     retrieve_memories,
 )
 from api.schemas.requests import (
     ConversationMessageRequest,
     MemoryAddRequest,
     MemoryRetrieveRequest,
+    MemorySourceReviewAnswerRequest,
+    MemorySourceReviewDecision,
 )
+from api.schemas.preferences import PreferenceClaimRequest, PreferenceReadContext
 from api.schemas.responses import (
     MemoryAddResponse,
     MemoryDeleteData,
     MemoryDeleteResponse,
     MemoryMutationResponse,
     MemoryRetrieveResponse,
+    MemorySourceReviewAnswerResponse,
 )
 from api.services.conflict_resolution_service import apply_conflict_selection
 from api.services.context_builder import ContextBuilder
@@ -72,18 +77,35 @@ class TenantMCPRememberRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    messages: list[ConversationMessageRequest] = Field(min_length=1)
+    messages: list[ConversationMessageRequest] = Field(min_length=1, max_length=64)
     conversation_id: str | None = Field(default=None, min_length=1, max_length=255)
+    preference_claims: list[PreferenceClaimRequest] | None = Field(default=None, min_length=1, max_length=16)
+
+    @model_validator(mode="after")
+    def validate_declarations(self):
+        if self.preference_claims is not None:
+            MemoryAddRequest(external_user_id="validated-mcp-caller", messages=self.messages,
+                preference_claims=self.preference_claims)
+        return self
 
 
 class TenantMCPContextRequest(BaseModel):
     """A contextual query for the authenticated MCP caller."""
+
+    model_config = ConfigDict(extra="forbid")
 
     query: str = Field(min_length=1)
     limit: int = Field(default=10, ge=1, le=50)
     categories: list[str] = Field(default_factory=list)
     format: str = "bullets"
     context_max_tokens: int = Field(default=500, ge=50, le=4000)
+    preference_context: PreferenceReadContext | None = None
+
+
+class TenantMCPSourceReviewAnswerRequest(MemorySourceReviewDecision):
+    """A decision on a versioned review belonging to the authenticated caller."""
+
+    model_config = ConfigDict(extra="forbid")
 
 
 class TenantMCPSessionContextRequest(BaseModel):
@@ -366,6 +388,7 @@ async def remember_for_public_tenant_mcp(
             agent_id=None,
             evidence_mode="client_assertion",
             conversation_id=payload.conversation_id,
+            preference_claims=payload.preference_claims,
         ),
         memory_service=memory_service,
         proxy_user_service=proxy_user_service,
@@ -397,11 +420,35 @@ async def context_for_public_tenant_mcp(
             categories=payload.categories,
             format=payload.format,
             context_max_tokens=payload.context_max_tokens,
+            preference_context=payload.preference_context,
         ),
         retriever_service=retriever_service,
         proxy_user_service=proxy_user_service,
         context_builder=context_builder,
         cache_service=cache_service,
+        session=session,
+        tenant_id=str(request.state.tenant_id),
+    )
+
+
+@router.post("/tenant/source-reviews/{review_id}/answer", response_model=MemorySourceReviewAnswerResponse)
+async def answer_source_review_for_public_tenant_mcp(
+    request: Request,
+    review_id: str,
+    payload: TenantMCPSourceReviewAnswerRequest,
+    session: DbSession,
+    proxy_user_service: Annotated[ProxyUserService, Depends(get_proxy_user_service)],
+) -> MemorySourceReviewAnswerResponse:
+    if getattr(request.state, "auth_scheme", None) != "bearer":
+        raise APIError(status_code=401, code="AUTH_001", error="unauthorized")
+    external_user_id = _public_tenant_mcp_external_user_id(request)
+    return await answer_source_review(
+        request=request,
+        review_id=review_id,
+        payload=MemorySourceReviewAnswerRequest(
+            external_user_id=external_user_id, version=payload.version, action=payload.action,
+        ),
+        proxy_user_service=proxy_user_service,
         session=session,
         tenant_id=str(request.state.tenant_id),
     )
