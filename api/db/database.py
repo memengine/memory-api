@@ -14,6 +14,7 @@ from fastapi import Request
 from sqlalchemy import create_engine, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import Session, sessionmaker
+from sqlalchemy.pool import NullPool
 
 from api.infra.circuit_breaker_registry import CircuitBreakerRegistry
 from api.infra.fallbacks import on_postgres_open
@@ -274,10 +275,27 @@ def build_sync_session_factory(
         if database_url is not None
         else get_database_url()
     )
+    pool_options = {}
+    if not resolved_url.startswith("sqlite"):
+        pool_mode = os.getenv("DB_SYNC_POOL_MODE", "queue").strip().lower()
+        if pool_mode == "null":
+            # Session-mode external poolers retain a server slot while a client
+            # connection stays open, even between Celery tasks. Return that slot
+            # when the SQLAlchemy session closes, including for short-lived factories.
+            pool_options = {"poolclass": NullPool}
+        elif pool_mode == "queue":
+            pool_options = {
+                "pool_size": int(os.getenv("DB_POOL_SIZE", "5")),
+                "max_overflow": int(os.getenv("DB_MAX_OVERFLOW", "10")),
+                "pool_timeout": int(os.getenv("DB_POOL_TIMEOUT_SECONDS", "30")),
+            }
+        else:
+            raise ValueError("DB_SYNC_POOL_MODE must be 'queue' or 'null'")
     sync_engine = create_engine(
         get_sync_database_url(resolved_url),
         pool_pre_ping=True,
         pool_recycle=int(os.getenv("DB_POOL_RECYCLE_SECONDS", "900")),
+        **pool_options,
     )
     instrument_engine(sync_engine, kind="sync", owner=session_factory_owner())
     session_class = CircuitBreakerSyncSession if use_circuit_breaker else Session

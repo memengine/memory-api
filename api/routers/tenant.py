@@ -534,14 +534,18 @@ async def _list_deprecation_usage(
 
 
 def _quality_log_external_user_hash():
-    return func.encode(
-        func.digest(
-            func.concat(
-                cast(CallQualityLog.tenant_id, String),
-                literal(":"),
-                CallQualityLog.external_user_id,
+    # PostgreSQL's built-in SHA-256 needs no pgcrypto schema/search_path access.
+    # Explicit UTF-8 bytes preserve the existing tenant:external-user hash.
+    return func.pg_catalog.encode(
+        func.pg_catalog.sha256(
+            func.pg_catalog.convert_to(
+                func.concat(
+                    cast(CallQualityLog.tenant_id, String),
+                    literal(":"),
+                    CallQualityLog.external_user_id,
+                ),
+                literal("UTF8"),
             ),
-            literal("sha256"),
         ),
         literal("hex"),
     )
