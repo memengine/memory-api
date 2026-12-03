@@ -187,7 +187,7 @@ def test_archive_during_preference_embedding_invalidates_replacement(sql_scope, 
             stored = resolver.check_and_store(declared_preferences([declaration], messages),
                 user_id=user_id, tenant_id=str(sql_scope.tenant_id), proxy_user_id=str(sql_scope.proxy_id),
                 source_conversation_id=conversation_id, auto_commit=False)
-            return len(stored), len(resolver.last_pending_candidates)
+            return len(stored), len(resolver.last_pending_candidates), dict(resolver.last_preference_choices_rejected)
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(replace)
         try:
@@ -195,7 +195,7 @@ def test_archive_during_preference_embedding_invalidates_replacement(sql_scope, 
             manage(sql_scope, old_id)
         finally:
             release.set()
-        assert future.result(timeout=10) == (0, 1)
+        assert future.result(timeout=10) == (0, 0, {"preference_target_stale": 1})
     assert _read_preferences(sql_scope, monkeypatch, {"kind": "global"}) == []
 
 

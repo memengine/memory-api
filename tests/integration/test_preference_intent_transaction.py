@@ -39,7 +39,11 @@ from tests.unit.test_preference_intent_contract import intent, reply
 
 sql_scope = _sql_scope
 TEXT = "Use Python instead of C++, and my exam moved to October 18."
-FACT = {"category": "fact", "content": "my exam moved to October 18", "quote": "my exam moved to October 18", "turn_index": 0}
+FACT = {"category": "fact", "content": "my exam moved to October 18", "quote": "my exam moved to October 18", "turn_index": 1}
+
+# Transaction fixtures use complete user turns for each independently bound lane.
+MESSAGES = [{"role": "user", "content": intent()["quote"]},
+            {"role": "user", "content": FACT["content"]}]
 
 
 @pytest.fixture(autouse=True)
@@ -56,7 +60,7 @@ def forbid_real_providers(monkeypatch):
 
 def prepare(scope, raw=None, *, text=TEXT, service=None):
     service = service or PreferenceIntentTransactionService(scope.factory)
-    job_id = job(scope, messages=[{"role": "user", "content": text}], external_conversation_id="intent-transaction-chat")
+    job_id = job(scope, messages=MESSAGES if text == TEXT else [{"role": "user", "content": t} for t in (text if isinstance(text, list) else [text])], external_conversation_id="intent-transaction-chat")
     captured = service.capture(**args(scope, job_id))
     admitted = service.admit(raw or reply(nonpreferences=[FACT]), **args(scope, job_id), capture_id=captured.capture_id)
     return service, job_id, admitted
@@ -77,7 +81,7 @@ def pending(scope, job_id):
         return list(session.scalars(select(PendingExtractionCandidate).where(PendingExtractionCandidate.extraction_job_id == job_id)))
 
 
-def test_mixed_preference_correction_and_fact_are_atomic_and_retry_stable(sql_scope, monkeypatch):
+def test_separate_turn_preference_and_fact_are_atomic_and_retry_stable(sql_scope, monkeypatch):
     target = seed(sql_scope, monkeypatch)
     service, job_id, admitted = prepare(sql_scope)
     before = counts(sql_scope)
@@ -214,9 +218,9 @@ def test_new_declaration_and_choice_share_one_atomic_receipt(sql_scope, monkeypa
     seed(sql_scope, monkeypatch)
     raw = reply([
         intent(property_key="answer.detail", value="Short", quote="Short answers by default"),
-        intent(action="withhold", value=None, quote="I cannot decide the language default"),
+        intent(action="withhold", value=None, quote="I cannot decide the language default", turn_index=1),
     ])
-    text = "Short answers by default. I cannot decide the language default."
+    text = ["Short answers by default", "I cannot decide the language default"]
     service, job_id, record = prepare(sql_scope, raw, text=text)
     before = counts(sql_scope), read(sql_scope)
     with monkeypatch.context() as patch:
@@ -308,8 +312,8 @@ def test_protected_authority_at_capture_is_not_downgraded(sql_scope, monkeypatch
 
 def test_review_capacity_outcome_preserves_the_entire_fixed_reply(sql_scope, monkeypatch):
     monkeypatch.setattr(get_settings(), "source_review_profile_row_limit", 1)
-    extra = {"content": "my meeting is tomorrow", "quote": "my meeting is tomorrow", "turn_index": 0, "category": "fact"}
-    service, job_id, record = prepare(sql_scope, reply([], [FACT, extra]), text=TEXT + " my meeting is tomorrow")
+    extra = {"content": "my meeting is tomorrow", "quote": "my meeting is tomorrow", "turn_index": 2, "category": "fact"}
+    service, job_id, record = prepare(sql_scope, reply([], [FACT, extra]), text=[intent()["quote"], FACT["content"], extra["content"]])
     result = service.apply(**args(sql_scope, job_id), capture_id=record.capture_id)
     assert result.reply == record.reply
     assert result.receipt.deferred_facts == 2

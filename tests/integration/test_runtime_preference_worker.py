@@ -23,7 +23,7 @@ from tests.integration.test_preference_choice_operations import counts, read
 from tests.integration.test_preference_choice_policy import read_decisions
 from tests.integration.test_preference_fact_transaction import Model, fact
 from tests.integration.test_preference_intent_admission import args, job
-from tests.integration.test_preference_intent_transaction import FACT, TEXT
+from tests.integration.test_preference_intent_transaction import FACT, TEXT, MESSAGES
 from tests.integration.test_preference_intent_transaction import (
     forbid_real_providers as _forbid,
 )
@@ -128,10 +128,10 @@ def test_selected_invalid_catalog_is_failure_not_legacy(sql_scope, monkeypatch, 
     assert not model.calls
 
 
-def test_mixed_worker_receipt_and_governed_retrieval(sql_scope, monkeypatch):
+def test_separate_turn_worker_receipt_and_governed_retrieval(sql_scope, monkeypatch):
     old_preference, old_fact = seed(sql_scope, monkeypatch), fact(sql_scope)
     enable(sql_scope, monkeypatch)
-    job_id = job(sql_scope, messages=[{"role": "user", "content": TEXT}], external_conversation_id="runtime-check")
+    job_id = job(sql_scope, messages=MESSAGES, external_conversation_id="runtime-check")
     instance, model, embedder = worker(sql_scope, [reply(nonpreferences=[FACT]), _decision(old_fact, relation="supersedes")])
     result = instance.process(job_id)
     assert len(result["stored_memories"]) == result["memories_created"] == 2
@@ -303,7 +303,7 @@ def test_single_connection_pool_released_for_all_provider_and_cache_work(sql_sco
     instance, _, _ = worker(SimpleNamespace(factory=factory),
         [reply(nonpreferences=[FACT]), _decision(old_fact, relation="supersedes")], check=check)
     try:
-        assert instance.process(job(sql_scope, messages=[{"role": "user", "content": TEXT}]))["memories_created"] == 2
+        assert instance.process(job(sql_scope, messages=MESSAGES))["memories_created"] == 2
     finally:
         engine.dispose()
 
