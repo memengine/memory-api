@@ -550,8 +550,8 @@ async def test_rejected_proposal_candidate_can_only_fall_back_to_direct_groundin
             {
                 "memories": [
                     {
-                        "content": "My preference is to see the conclusion first.",
-                        "evidence_spans": [{"turn_index": 1, "quote": "My preference is to see the conclusion first."}],
+                        "content": messages[1]["content"],
+                        "evidence_spans": [{"turn_index": 1, "quote": messages[1]["content"]}],
                         "category": "preference",
                         "importance_score": 6,
                         "confidence": 0.9,
@@ -576,6 +576,8 @@ async def test_rejected_proposal_candidate_can_only_fall_back_to_direct_groundin
 
     assert len(llm.calls) == 1
     assert result.memories_extracted == 1
+    assert result.memories_to_store[0].content == messages[1]["content"]
+    assert result.memories_to_store[0].validated_evidence["authority"]["level"] == 20
     assert result.memories_to_store[0].validated_evidence["relation"] == (
         "direct_user_statement"
     )
@@ -598,7 +600,7 @@ async def test_correction_recovery_runs_only_after_bounded_rejection_miss() -> N
                 "memories": [
                     {
                         "content": "मेरी पसंद पहले निष्कर्ष देखने की है।",
-                        "evidence_spans": [{"turn_index": 1, "quote": "मेरी पसंद पहले निष्कर्ष देखने की है।"}],
+                        "evidence_spans": [{"turn_index": 1, "quote": messages[1]["content"]}],
                         "category": "preference",
                         "importance_score": 6,
                         "confidence": 0.9,

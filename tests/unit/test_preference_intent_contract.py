@@ -47,11 +47,21 @@ def no_providers(monkeypatch):
     monkeypatch.setattr("api.services.embedding_service.EmbeddingService.embed_sync", forbidden)
 
 
-def test_mixed_correction_retains_unrelated_fact_and_backend_target():
+def test_mixed_correction_rejects_partial_fact_but_separate_turns_retain_target():
     text = "Use Python instead of C++, and my exam moved to October 18."
     snap = offered()
+    partial_reply = reply(nonpreferences=[{"category": "fact", "content": "my exam moved to October 18",
+        "turn_index": 0, "quote": "my exam moved to October 18"}])
+    # Mixed-turn clause extraction is not supported by the full-turn evidence
+    # contract. Keep this refusal visible instead of weakening source validation.
+    with pytest.raises(ValueError, match="incomplete_source_context"):
+        bind(partial_reply, snap=snap, messages=[{"role": "user", "content": text}])
+    # Both lanes remain usable when each finding has a complete supporting turn.
     result = bind(reply(nonpreferences=[{"category": "fact", "content": "my exam moved to October 18",
-        "turn_index": 0, "quote": "my exam moved to October 18"}]), snap=snap, messages=[{"role": "user", "content": text}])
+        "turn_index": 1, "quote": "my exam moved to October 18"}]), snap=snap, messages=[
+            {"role": "user", "content": intent()["quote"]},
+            {"role": "user", "content": "my exam moved to October 18"},
+        ])
     assert len(result.declarations) == len(result.nonpreferences) == 1
     assert not result.choices and not result.pending_preferences
     declaration = result.declarations[0].validated_evidence[PREFERENCE_MARKER]
