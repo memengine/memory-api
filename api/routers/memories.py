@@ -40,6 +40,7 @@ from api.db.models import CrossUserConflictStatus
 from api.db.models import EdTechMemory
 from api.db.models import Memory
 from api.db.models import PendingExtractionCandidate
+from api.db.models import QuotaMode
 from api.db.models import Tenant
 from api.db.cache import CacheService
 from api.schemas.requests import MemoryAddRequest
@@ -251,7 +252,8 @@ async def add_memories(
     """
     route_started = time.perf_counter()
     if payload.preference_claims is not None and (
-        not get_settings().explicit_preference_claims_enabled or trusted_submission_kind is not None
+        not get_settings().explicit_preference_claims_enabled
+        or trusted_submission_kind not in {None, "mcp_client_assertion"}
     ):
         raise APIError(status_code=409, code="PREF_409", error="explicit_preferences_unavailable")
     if idempotency_key:
@@ -679,12 +681,18 @@ async def retrieve_memories(
     if scope_request is not None:
         clarification_question = "Which application/project scope applies to these preferences? Please choose a supplied scope; no default has been selected."
     clarification_ms = (time.perf_counter() - clarification_started) * 1000
+    # A partial unavailable hold must not hide its existing recovery path.
+    # Reviews remain separately owner/version-checked response cards; they are
+    # never appended to the guarded model context or treated as current facts.
+    discover_source_reviews = memory_visibility is None or (
+        memory_visibility.state == "unavailable" and memory_visibility.scope == "affected_context"
+    )
     source_reviews = await list_source_reviews(
         session, tenant_id=tenant_id, proxy_user_id=str(proxy_user.id),
         **({"preference_context": read_context,
             **({"include_unscoped": True} if payload.preference_context is None else {})}
            if read_context is not None else {}),
-    ) if payload.as_of is None and memory_visibility is None else []
+    ) if payload.as_of is None and discover_source_reviews else []
     retrieval_id = None
     preference_reviews = []
     if payload.as_of is None:
@@ -746,7 +754,7 @@ async def retrieve_memories(
         preference_scope_request=scope_request,
         quota_mode=getattr(retriever_service, "last_quota_mode", None),
         is_degraded=bool(getattr(retriever_service, "last_is_degraded", False)),
-        is_passthrough=getattr(retriever_service, "last_quota_mode", None) == "passthrough",
+        is_passthrough=getattr(retriever_service, "last_quota_mode", None) == QuotaMode.passthrough.value,
         request_id=get_request_id(request),
         timestamp=utc_now(),
     )

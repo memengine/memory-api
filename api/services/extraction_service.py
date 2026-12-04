@@ -1113,9 +1113,10 @@ class ExtractionService:
             "Preserve the language and script of the supporting user statement in content. "
             "Keep its key claim wording, negation, uncertainty, and time qualifiers; do not "
             "translate it into English or infer a current value from a quoted or hypothetical "
-            "claim. For each independent direct claim, copy the shortest complete supporting "
-            "clause into evidence_spans as an exact quote with its transcript turn_index. "
-            "Include enough surrounding text to distinguish repeated phrases. Never copy "
+            "claim. For conversational direct claims, copy each complete supporting user turn "
+            "verbatim into content and evidence_spans.quote with its transcript turn_index. "
+            "Do not select only a clause or sentence from a longer user turn. If the complete "
+            "turn is unsuitable or exceeds the 1000-character quote limit, omit the candidate. Never copy "
             "assistant, tool, document, or existing-memory text as direct user evidence. "
             "The backend verifies the quotes and derives character offsets; do not invent offsets. "
             "Authenticated service events may use an empty evidence_spans array.\n\n"
@@ -1158,8 +1159,12 @@ class ExtractionService:
                 "\n\nSOURCE-FAITHFUL OUTPUT CONTRACT\n"
                 "English sample memories above illustrate categories, not an output language "
                 "or reusable content template. For independent user claims, copy the original "
-                "complete claim clause verbatim as content; retain its language and script. "
+                "complete supporting user turn verbatim as content; retain its language and script. "
                 "content must equal one evidence_spans.quote after trimming surrounding whitespace. "
+                "For direct user claims, quote the COMPLETE supporting user turn, preserving project/entity, "
+                "condition, audience, exception, negation and temporal restrictions, including context before "
+                "and after the main clause. A partial-turn quote is rejected. If the full turn is unsuitable "
+                "or exceeds the quote limit, omit the candidate instead of shortening its meaning. "
                 "For a claim supported across user turns, content may instead join the complete "
                 "supporting quotes with newline separators in transcript order; add no inferred glue. "
                 "Do not paraphrase or add a 'User' prefix. Do not rewrite "
@@ -1203,7 +1208,7 @@ class ExtractionService:
             '      "confidence": float between 0.0 and 1.0,\n'
             '      "claim_state": "asserted|correction|uncertain_change",\n'
             '      "evidence_turns": [zero-based indexes of transcript turns supporting the memory],\n'
-            '      "evidence_spans": [{"turn_index": "cited user turn index", "quote": "exact supporting user clause"}],\n'
+            '      "evidence_spans": [{"turn_index": "cited user turn index", "quote": "complete supporting user turn verbatim"}],\n'
             '      "evidence_relation": "direct_user_statement|user_confirmed_assistant_proposal",\n'
             '      "proposal_turn": "integer for a confirmed registered proposal, otherwise null",\n'
             '      "reasoning": "one sentence why this was extracted"\n'
@@ -1268,7 +1273,7 @@ class ExtractionService:
             '      "confidence": float between 0.0 and 1.0,\n'
             '      "claim_state": "asserted|correction|uncertain_change",\n'
             '      "evidence_turns": [zero-based indexes of transcript turns supporting the memory],\n'
-            '      "evidence_spans": [{"turn_index": "cited user turn index", "quote": "exact supporting user clause"}],\n'
+            '      "evidence_spans": [{"turn_index": "cited user turn index", "quote": "complete supporting user turn verbatim"}],\n'
             '      "evidence_relation": "direct_user_statement",\n'
             '      "proposal_turn": null,\n'
             '      "reasoning": "one sentence why this was extracted"\n'
@@ -1324,8 +1329,10 @@ class ExtractionService:
             "different durable fact or preference, extract only that replacement claim. "
             "Preserve the user's language and key wording so the claim can be verified "
             "against the cited user turn. Set evidence_relation to direct_user_statement, "
-            "and copy the exact supporting clause into evidence_spans with its turn_index. "
-            "content must equal that supporting clause verbatim, not a paraphrase or translation. "
+            "and copy the complete supporting user turn into evidence_spans with its turn_index. "
+            "Retain all surrounding qualification and context. If the complete turn is unsuitable "
+            "or exceeds the quote limit, return no memories. "
+            "content must equal that complete supporting user turn verbatim, not a paraphrase or translation. "
             "proposal_turn to null, and evidence_turns to the zero-based index of the user "
             "turn. If there is no independent durable replacement claim, return no memories. "
             "Use confidence >= 0.80 for an explicit replacement stated as the user's "
@@ -1335,7 +1342,7 @@ class ExtractionService:
             '{"memories":[{"content":"string","category":"preference|fact|goal|'
             'procedure|relationship|expertise","importance_score":1.0,'
             '"confidence":0.9,"evidence_turns":[0],"evidence_relation":'
-            '"direct_user_statement","evidence_spans":[{"turn_index":0,"quote":"exact supporting user clause"}],'
+            '"direct_user_statement","evidence_spans":[{"turn_index":0,"quote":"complete supporting user turn verbatim"}],'
             '"proposal_turn":null,"reasoning":"string"}],'
             '"nothing_to_extract":false,"extraction_notes":"optional string"}. '
             'For no replacement claim return {"memories":[],"nothing_to_extract":true,'
@@ -1387,8 +1394,10 @@ class ExtractionService:
             "decided which remains current, and asserted otherwise. Do not infer a "
             "claim from a question or invent a value that the user did not state. "
             "Preserve the user's language, script, negation, uncertainty, and time qualifiers "
-            "in content. Copy the exact supporting clause into evidence_spans. "
-            "content must equal that supporting clause verbatim, not a paraphrase or translation. "
+            "in content. Copy the complete supporting user turn into evidence_spans. "
+            "Retain project/entity, condition, audience, exception and surrounding context. "
+            "If the complete turn is unsuitable or exceeds the quote limit, return no memories. "
+            "content must equal that complete supporting user turn verbatim, not a paraphrase or translation. "
             f"Cite user turn {evidence_turn} in evidence_turns and use "
             "evidence_relation direct_user_statement. Return JSON only as "
             "{\"memories\":[{\"content\":\"string\",\"category\":"
@@ -1397,7 +1406,7 @@ class ExtractionService:
             "\"claim_state\":\"asserted|correction|uncertain_change\","
             f"\"evidence_turns\":[{evidence_turn}],\"evidence_relation\":"
             "\"direct_user_statement\",\"evidence_spans\":[{"
-            f"\"turn_index\":{evidence_turn},\"quote\":\"exact supporting user clause\""
+            f"\"turn_index\":{evidence_turn},\"quote\":\"complete supporting user turn verbatim\""
             "}],\"proposal_turn\":null,"
             "\"reasoning\":\"string\"}],\"nothing_to_extract\":false}. "
             "If there is no direct durable claim, "
@@ -2491,6 +2500,13 @@ class ExtractionService:
             )
             if verified_spans is None:
                 return {}, span_rejection_reason
+            # Exact substring attribution cannot establish that omitted text is
+            # unrelated to the assertion. Retain the complete user turn or omit
+            # the candidate instead of inferring which qualifiers are material.
+            for span in verified_spans:
+                source = str(messages[span["turn_index"]].get("content") or "")
+                if source[:span["start_char"]].strip() or source[span["end_char"]:].strip():
+                    return {}, "incomplete_source_context"
             # A quoted clause must support the candidate independently. Words
             # elsewhere in the user turn cannot rescue an unrelated citation.
             user_turns = [

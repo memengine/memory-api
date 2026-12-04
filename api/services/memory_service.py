@@ -237,7 +237,9 @@ class MemoryService:
     ) -> dict[str, Any]:
         if preference_claims is not None:
             from api.services.preference_claim_service import declared_preferences
-            if not get_settings().explicit_preference_claims_enabled or not tenant_id or source is not None or agent_id is not None or trusted_submission_kind is not None:
+            if (not get_settings().explicit_preference_claims_enabled or not tenant_id
+                or source is not None or agent_id is not None
+                or trusted_submission_kind not in {None, "mcp_client_assertion"}):
                 raise APIError(status_code=409, code="PREF_409", error="explicit_preferences_unavailable")
             declared_preferences(preference_claims, messages)
         durable = bool(idempotency_key and durable_add_eligible(tenant_id=tenant_id,

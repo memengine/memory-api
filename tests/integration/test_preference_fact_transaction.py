@@ -26,8 +26,9 @@ from api.tasks.extraction_tasks import (
 from tests.integration.test_preference_choice_operations import counts, read
 from tests.integration.test_preference_intent_admission import args, job
 from tests.integration.test_preference_intent_transaction import (
-    FACT,
+    SEPARATE_TURN_FACT as FACT,
     TEXT,
+    MESSAGES,
     pending,
 )
 from tests.integration.test_preference_intent_transaction import (
@@ -78,7 +79,7 @@ def fact(scope, content="my exam is on October 10", **changes):
 
 def prepare(scope, responses, raw=None, text=TEXT, check=None):
     service = PreferenceFactTransactionService(scope.factory)
-    job_id = job(scope, messages=[{"role": "user", "content": text}], external_conversation_id="mixed-fact-test")
+    job_id = job(scope, messages=MESSAGES if text == TEXT else [{"role": "user", "content": t} for t in (text if isinstance(text, list) else [text])], external_conversation_id="mixed-fact-test")
     captured = service.capture(**args(scope, job_id))
     model = Model(responses, check)
     record = service.admit(raw or reply(nonpreferences=[FACT]), llm_service=model,
@@ -98,7 +99,7 @@ def stored(scope, job_id):
         return PreferenceFactTransactionService._read(session.get(ExtractionJob, job_id))
 
 
-def test_mixed_corrections_use_existing_writer_and_stable_receipt(sql_scope, monkeypatch):
+def test_separate_turn_corrections_use_existing_writer_and_stable_receipt(sql_scope, monkeypatch):
     preference_id, fact_id = seed(sql_scope, monkeypatch), fact(sql_scope)
     service, job_id, record, model = prepare(sql_scope, [_decision(fact_id, relation="supersedes")])
     result = apply(sql_scope, service, job_id, record)
@@ -186,10 +187,10 @@ def test_failure_after_both_writers_rolls_back_all_effects(sql_scope, monkeypatc
 
 
 def test_unrelated_new_facts_are_preserved_and_batch_dependencies_are_visible(sql_scope):
-    findings = [{"content": t, "quote": t, "category": "fact", "turn_index": 0}
-                for t in ("my exam is on October 18", "my office is in Pune")]
+    findings = [{"content": t, "quote": t, "category": "fact", "turn_index": i}
+                for i, t in enumerate(("my exam is on October 18", "my office is in Pune"))]
     service, job_id, record, model = prepare(sql_scope, [_decision(), _decision()],
-        reply([], findings), text=". ".join(f["quote"] for f in findings))
+        reply([], findings), text=[f["quote"] for f in findings])
     assert model.calls[0]["existing_candidates"] == []
     assert model.calls[1]["existing_candidates"][0]["content"] == findings[0]["content"]
     result = apply(sql_scope, service, job_id, record)
@@ -199,14 +200,14 @@ def test_unrelated_new_facts_are_preserved_and_batch_dependencies_are_visible(sq
 @pytest.mark.parametrize("target_kind", ["transient", "same_existing"])
 def test_conflicting_facts_in_same_batch_never_both_activate(sql_scope, target_kind):
     first_id = fact(sql_scope) if target_kind == "same_existing" else None
-    findings = [{"content": t, "quote": t, "category": "fact", "turn_index": 0}
-                for t in ("my exam is on October 18", "my exam is on October 20")]
+    findings = [{"content": t, "quote": t, "category": "fact", "turn_index": i}
+                for i, t in enumerate(("my exam is on October 18", "my exam is on October 20"))]
     def second(prompt):
         selected = first_id or next(c["id"] for c in prompt["existing_candidates"] if c["content"] == findings[0]["content"])
         return _decision(selected, relation="supersedes")
     responses = [_decision(first_id, relation="supersedes" if first_id else "novel"), second]
     service, job_id, record, _ = prepare(sql_scope, responses, reply([], findings),
-        text=". ".join(f["quote"] for f in findings))
+        text=[f["quote"] for f in findings])
     assert all(p.action == "pending" for p in record.fact_plans)
     result = apply(sql_scope, service, job_id, record)
     assert result.receipt.facts_created == 0 and result.receipt.deferred_facts == 2
@@ -259,7 +260,7 @@ def test_concurrent_corrections_retry_fixed_plans_not_new_classification(sql_sco
     cases = []
     for day in (18, 20):
         content = f"my exam moved to October {day}"
-        finding = {**FACT, "content": content, "quote": content}
+        finding = {**FACT, "content": content, "quote": content, "turn_index": 0}
         cases.append(prepare(sql_scope, [_decision(target_id, relation="supersedes")],
                              reply([], [finding]), text=content))
     barrier = Barrier(2, timeout=5)
@@ -304,9 +305,9 @@ def test_change_during_classification_is_pending_and_does_not_refresh(sql_scope)
 
 
 def test_pending_fact_needs_no_embedding_and_duplicate_pending_is_not_counted_twice(sql_scope):
-    findings = [{**FACT, "content": t, "quote": t} for t in ("my exam might be in October", "my office might be in Pune")]
+    findings = [{**FACT, "content": t, "quote": t, "turn_index": i} for i, t in enumerate(("my exam might be in October", "my office might be in Pune"))]
     service, job_id, record, _ = prepare(sql_scope, [{}, {}], reply([], findings),
-                                        text=". ".join(f["quote"] for f in findings))
+                                        text=[f["quote"] for f in findings])
     result = service.apply(**args(sql_scope, job_id), capture_id=record.capture_id)
     assert result.receipt.deferred_facts == result.receipt.pending_candidates_buffered == 2
     assert len(pending(sql_scope, job_id)) == 2
@@ -314,7 +315,7 @@ def test_pending_fact_needs_no_embedding_and_duplicate_pending_is_not_counted_tw
 
 def test_active_ledger_authority_alone_cannot_be_bypassed(sql_scope):
     initial = "my exam is on October 10"
-    finding = {**FACT, "content": initial, "quote": initial}
+    finding = {**FACT, "content": initial, "quote": initial, "turn_index": 0}
     service, first_id, first, _ = prepare(sql_scope, [_decision()], reply([], [finding]), text=initial)
     target_id = apply(sql_scope, service, first_id, first).receipt.created_memory_ids[0]
     with sql_scope.factory.begin() as session:
@@ -332,7 +333,7 @@ def test_active_ledger_authority_alone_cannot_be_bypassed(sql_scope):
 def test_duplicate_fact_is_reported_as_rejected_not_created_or_pending(sql_scope):
     content = "my exam is on October 10"
     target_id = fact(sql_scope, content)
-    finding = {**FACT, "content": content, "quote": content}
+    finding = {**FACT, "content": content, "quote": content, "turn_index": 0}
     service, job_id, record, _ = prepare(sql_scope, [_decision(target_id, relation="duplicate")],
                                         reply([], [finding]), text=content)
     result = apply(sql_scope, service, job_id, record)

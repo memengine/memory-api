@@ -7,10 +7,13 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy.dialects import postgresql
 
+from api.schemas.preferences import PreferenceApplicability, PreferenceReadContext
 from api.schemas.responses import MemoryVisibility
 from api.services.context_builder import ContextBuilder
+from api.services.preference_claim_service import PREFERENCE_MARKER, preference_fingerprint
 from api.services.retriever import RetrieverService
 from tests.unit.test_retrieval_scope_dedup import result
+from tests.unit.test_source_reviews import candidate_for, make_existing_memory
 
 
 def service(pending=True, blocked=()):
@@ -22,6 +25,7 @@ def service(pending=True, blocked=()):
     instance.last_is_degraded = False
     instance.last_preference_decisions = ["old choice"]
     instance.last_preference_scope_request = "old scope request"
+    instance.last_discovered_preference_context = None
     return instance
 
 
@@ -89,13 +93,103 @@ async def test_owner_bound_status_reason_and_exact_scope_queries():
     assert "pending" in params[0].values()
     assert "source_decision_pending" in params[0].values()
     assert ["source_correction_unresolved"] in params[0].values()
+    assert "memory_source_events.writer_id IS NULL" in sql[0]
+    assert "restate_source" in params[0].values()
+    assert "source_review" in str(params[0].values())
     assert ["fact"] in params[0].values()
     assert uuid.UUID(binding["owner"]) in params[0].values()
     assert uuid.UUID(binding["tenant_id"]) in params[0].values()
     assert "pending_extraction_candidates.category = memories.category" in sql[1]
     assert "memory_source_events.scope = memory_source_events_1.scope" in sql[1]
     assert "JOIN memory_source_events AS memory_source_events_1" in sql[1]
+    assert "memory_source_events_1.writer_id IS NULL" in sql[1]
     assert "extraction_jobs" not in " ".join(sql)  # Completion/deletion is not semantic resolution.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("project", "winner_scope", "pending_scope", "withheld"), [
+    ("birch", "birch", "birch", True),
+    ("juniper", "juniper", "birch", False),
+    ("birch", "global", "birch", True),
+    ("juniper", "global", "global", True),
+    ("juniper", "juniper", "global", False),
+])
+async def test_typed_review_hold_uses_requested_identity_and_selected_fallback(
+    project, winner_scope, pending_scope, withheld,
+):
+    scopes = {
+        name: PreferenceApplicability(kind="context", namespace="project", key=name)
+        for name in ("birch", "juniper")
+    }
+    scopes["global"] = PreferenceApplicability(kind="global")
+    key = "reports.weekday"
+    pending = preference_fingerprint(key, scopes[pending_scope])
+    instance = service(pending=False)
+
+    target = make_existing_memory()
+    candidate = candidate_for(target)
+    candidate.metadata_json["extraction_evidence"]["preference_fingerprint"] = pending
+
+    async def matching_fingerprints(query):
+        params = query.compile(dialect=postgresql.dialect()).params
+        if "pending_extraction_candidates" not in str(query):
+            return Row(all=lambda: [target])
+        requested = next(value for value in params.values() if isinstance(value, list)
+                         and all(isinstance(item, str) and len(item) == 64 for item in value))
+        selecting_rows = "pending_extraction_candidates.id" in str(query.selected_columns)
+        selected = candidate if selecting_rows else pending
+        return Row(all=lambda: [selected] if pending in requested else [])
+
+    instance.session.scalars.side_effect = matching_fingerprints
+    winner = Row(provenance={"extraction_evidence": {PREFERENCE_MARKER: {
+        "property_key": key, "applicability": scopes[winner_scope].model_dump(),
+        "value": "Thursday", "quote": "Thursday", "turn_index": 0,
+    }}})
+    other = Row(provenance=None)
+    context = PreferenceReadContext(applicability=scopes[project], property_keys=(key,))
+    observed = await instance._withhold_pending_source_corrections(
+        [winner, other], preference_context=context, **args(),
+    )
+    assert observed == ([other] if withheld else [winner, other])
+    assert (instance.last_memory_visibility is not None) is withheld
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["archived", "content", "authority", "expired_review", "missing_target", "valid"])
+async def test_first_read_validates_typed_review_against_its_target(change):
+    from datetime import UTC, datetime, timedelta
+
+    target = make_existing_memory()
+    candidate = candidate_for(target)
+    scope = PreferenceApplicability(kind="context", namespace="project", key="aspen")
+    key = "reports.weekday"
+    fingerprint = preference_fingerprint(key, scope)
+    candidate.metadata_json["extraction_evidence"]["preference_fingerprint"] = fingerprint
+    if change == "archived":
+        target.is_archived = True
+    elif change == "content":
+        target.content = "Changed since review"
+    elif change == "authority":
+        target.metadata_json = {"provenance": {"authority_priority": 90}}
+    elif change == "expired_review":
+        candidate.created_at = datetime.now(UTC) - timedelta(days=8)
+    instance = service(pending=False)
+    async def rows(query):
+        if "pending_extraction_candidates" in str(query):
+            selected = candidate if "pending_extraction_candidates.id" in str(query.selected_columns) else fingerprint
+            return Row(all=lambda: [selected])
+        return Row(all=lambda: [] if change == "missing_target" else [target])
+    instance.session.scalars.side_effect = rows
+    winner = Row(provenance={"extraction_evidence": {PREFERENCE_MARKER: {
+        "property_key": key, "applicability": scope.model_dump(), "value": "Friday",
+        "quote": "Friday", "turn_index": 0,
+    }}})
+    context = PreferenceReadContext(applicability=scope, property_keys=(key,))
+    binding = dict(owner=str(candidate.proxy_user_id), tenant_id=str(candidate.tenant_id), categories=[])
+    observed = await instance._withhold_pending_source_corrections([winner], preference_context=context, **binding)
+    assert observed == ([] if change == "valid" else [winner])
+    assert (instance.last_memory_visibility is not None) is (change == "valid")
+    assert candidate.status == "pending"  # Read validity does not require a cleanup write.
 
 
 @pytest.mark.asyncio

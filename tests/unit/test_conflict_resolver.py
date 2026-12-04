@@ -330,6 +330,9 @@ def source_candidate(full_turn: str, quote: str | None = None):
         candidate, messages, [0], "direct_user_statement",
         evidence_spans=[{"turn_index": 0, "quote": quote or full_turn}],
     )
+    # Downstream resolver tests require genuinely validated source evidence.
+    # Never turn a rejected partial citation into a trusted fixture by adding markers.
+    assert candidate.validated_evidence, "source fixture must cover the complete user turn"
     candidate.validated_evidence["claim_state"] = "asserted"
     return candidate, messages
 
@@ -357,7 +360,14 @@ def source_response(target_id=None, *, state="committed_current", relation="nove
 ])
 def test_source_uncertainty_does_not_require_similarity_trigger(score, quote_part, full_turn) -> None:
     quote = full_turn.split(",")[quote_part].strip()
-    candidate, messages = source_candidate(full_turn, quote)
+    # A fragment remains invalid at extraction; source-decision tests must start
+    # with the complete qualified turn, not forge evidence after that rejection.
+    fragment_evidence, reason = ExtractionService._validate_user_evidence(
+        make_new_memory(quote), [{"role": "user", "content": full_turn}], [0],
+        "direct_user_statement", evidence_spans=[{"turn_index": 0, "quote": quote}],
+    )
+    assert not fragment_evidence and reason == "incomplete_source_context"
+    candidate, messages = source_candidate(full_turn)
     candidate.validated_evidence.update(claim_state="uncertain_change", governance_directive="clarify_if_conflict")
     existing = make_existing_memory()
     existing.content = "User's default programming language is C++."
@@ -383,7 +393,7 @@ def test_source_uncertainty_does_not_require_similarity_trigger(score, quote_par
     assert model.complete_sync.call_count == 1
     prompt = json.loads(model.complete_sync.call_args.kwargs["user_message"])
     assert prompt["supporting_user_turns"][0]["content"] == full_turn
-    assert prompt["new"]["content"] == quote
+    assert prompt["new"]["content"] == full_turn
     assert resolver.last_source_decision_tokens_used == 70
     if score is None:
         assert not stored
@@ -405,7 +415,7 @@ def test_source_uncertainty_does_not_require_similarity_trigger(score, quote_par
 @pytest.mark.parametrize("change", ["missing", "qualifier", "role", "source_kind", "turn_id", "hash", "oversized"])
 def test_source_decision_never_uses_missing_altered_or_truncated_evidence(change) -> None:
     full_turn = "I might prefer Python, but I have not decided to replace C++."
-    candidate, messages = source_candidate(full_turn, "I might prefer Python")
+    candidate, messages = source_candidate(full_turn)
     candidate.validated_evidence["claim_state"] = "uncertain_change"
     if change == "missing":
         messages = []
@@ -420,7 +430,9 @@ def test_source_decision_never_uses_missing_altered_or_truncated_evidence(change
     elif change == "hash":
         candidate.validated_evidence["source_spans"][0]["turn_sha256"] = "forged"
     else:
-        candidate, messages = source_candidate(full_turn + " " + "x" * 8100, "I might prefer Python")
+        # Expand the transcript only after creating valid evidence. Revalidation
+        # must reject this tampering without calling the semantic classifier.
+        messages[0]["content"] += " " + "x" * 8100
     model = MagicMock()
     qdrant = MagicMock()
     qdrant.search_memories.return_value = []
@@ -798,7 +810,7 @@ def test_source_option_contract_has_no_user_choice_null_override():
 def test_source_commitment_disagreement_cannot_admit_or_replace_memory(marker, stored_priority, relation):
     prefix = "My default language for every programming example is Python."
     full_turn = prefix + " This conflicts with my earlier C++ default, and I have not decided which should remain current."
-    candidate, messages = source_candidate(full_turn, prefix)
+    candidate, messages = source_candidate(full_turn)
     candidate.category = "preference"
     if marker in {"claim_state", "both"}:
         candidate.validated_evidence["claim_state"] = "uncertain_change"
@@ -900,7 +912,7 @@ def test_uncertain_source_without_grounded_option_stays_pending(option):
 def test_backend_selection_policy_uses_grounded_option_despite_committed_classification(marker, stored_priority, relation):
     prefix = "My default language for every programming example is Python."
     full_turn = prefix + " This conflicts with my earlier C++ default, and I have not decided which should remain current."
-    candidate, messages = source_candidate(full_turn, prefix)
+    candidate, messages = source_candidate(full_turn)
     candidate.category = "preference"
     candidate.validated_evidence[marker if marker == "claim_state" else "governance_directive"] = (
         "uncertain_change" if marker == "claim_state" else "clarify_if_conflict"

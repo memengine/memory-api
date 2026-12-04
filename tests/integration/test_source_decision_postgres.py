@@ -335,7 +335,8 @@ def test_explicit_preferences_coexist_override_and_versioned_replace(sql_scope, 
     assert "Python" in read[0].content and len(read[0].provenance["preference_version"]) == 64
     assert [r.id for r in _read_preferences(sql_scope, monkeypatch, {"kind": "global"})] == [str(global_id)]
     stale, _ = _declare(sql_scope, monkeypatch, changed)
-    assert stale["memories_created"] == 0 and stale["pending_candidates_buffered"] == 1
+    assert stale["memories_created"] == stale["pending_candidates_buffered"] == 0
+    assert stale["extraction_metadata"]["preference_choices"]["rejected"] == {"preference_target_stale": 1}
     with sql_scope.factory() as session:
         assert session.get(Memory, project_id).is_archived
         assert not session.get(Memory, global_id).is_archived
@@ -359,7 +360,12 @@ def test_explicit_preference_failures_preserve_current(sql_scope, monkeypatch, k
                 session.execute(update(MemoryClaim).where(MemoryClaim.proxy_user_id == sql_scope.proxy_id).values(authority_priority=90))
         incoming.update(commitment="replacement", replaces_memory_id=str(uuid.uuid4()) if kind == "wrong_target" else target_id, replaces_version="0" * 64 if kind == "wrong_version" else version)
     result, _ = _declare(sql_scope, monkeypatch, incoming)
-    assert result["memories_created"] == 0 and result["pending_candidates_buffered"] == 1
+    assert result["memories_created"] == 0
+    if kind in {"wrong_target", "wrong_version"}:
+        assert result["pending_candidates_buffered"] == 0
+        assert result["extraction_metadata"]["preference_choices"]["rejected"] == {"preference_target_stale": 1}
+    else:
+        assert result["pending_candidates_buffered"] == 1
     with sql_scope.factory() as session:
         rows = session.scalars(select(Memory).where(Memory.proxy_user_id == sql_scope.proxy_id)).all()
         assert len(rows) == 1 and not rows[0].is_archived
@@ -418,10 +424,11 @@ def test_explicit_preference_concurrent_first_writers_and_replacements(sql_scope
                 tenant_id=str(sql_scope.tenant_id), proxy_user_id=str(sql_scope.proxy_id),
                 source_conversation_id=conversation_id, auto_commit=False,
             )
-            return len(stored), len(resolver.last_pending_candidates)
+            return len(stored), len(resolver.last_pending_candidates), dict(resolver.last_preference_choices_rejected)
     with ThreadPoolExecutor(max_workers=2) as executor:
         results = list(executor.map(write, ["Rust", "Go"]))
-    assert sorted(results) == [(0, 1), (1, 0)]
+    assert sorted((n, pending) for n, pending, _ in results) == ([(0, 0), (1, 0)] if replacement else [(0, 1), (1, 0)])
+    assert [rejected for n, _, rejected in results if not n] == ([{"preference_target_stale": 1}] if replacement else [{}])
     with sql_scope.factory() as session:
         current = session.scalars(select(Memory).where(Memory.proxy_user_id == sql_scope.proxy_id, Memory.is_archived.is_(False))).all()
         assert len(current) == (1 if replacement else 2)
@@ -1108,7 +1115,7 @@ def test_commitment_disagreement_is_persisted_pending_without_changing_current(s
         }
     result, model, job_id = _run(
         sql_scope, monkeypatch, full_turn, decision, claim_state="uncertain_change" if review_required else "asserted",
-        extracted_content=prefix, points=[] if relation == "novel" else None,
+        extracted_content=full_turn, points=[] if relation == "novel" else None,
     )
     assert result["memories_created"] == 0 and result["pending_candidates_buffered"] == 1
     assert not result["stored_memories"] and result["clarification_queued"] is False

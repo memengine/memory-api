@@ -176,10 +176,13 @@ class MemoryPrepareTurnRequest(MemoryRetrieveRequest):
         return MemoryRetrieveRequest.model_validate(self.model_dump(include=set(MemoryRetrieveRequest.model_fields)))
 
 
-class MemorySourceReviewAnswerRequest(BaseModel):
-    external_user_id: str = Field(min_length=1)
+class MemorySourceReviewDecision(BaseModel):
     version: str = Field(pattern=r"^[a-f0-9]{64}$")
     action: Literal["keep_current", "restate", "dismiss"]
+
+
+class MemorySourceReviewAnswerRequest(MemorySourceReviewDecision):
+    external_user_id: str = Field(min_length=1)
 
 
 class PreferenceReviewAnswerRequest(BaseModel):

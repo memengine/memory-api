@@ -14,6 +14,8 @@ from api.errors import APIError
 from api.routers.mcp import (
     TenantMCPClarificationAnswerRequest,
     TenantMCPRememberRequest,
+    TenantMCPContextRequest,
+    TenantMCPSourceReviewAnswerRequest,
     TenantMCPSessionContextRequest,
     _is_self_scoped_public_clarification,
     _mcp_memory_explanation,
@@ -22,6 +24,8 @@ from api.routers.mcp import (
     job_status_for_public_tenant_mcp,
     memories_for_public_tenant_mcp,
     remember_for_public_tenant_mcp,
+    context_for_public_tenant_mcp,
+    answer_source_review_for_public_tenant_mcp,
     session_context_for_public_tenant_mcp,
 )
 from api.services.provenance_service import build_provenance_snapshot
@@ -54,6 +58,36 @@ def test_public_tenant_mcp_profile_requires_public_marker() -> None:
         _public_tenant_mcp_external_user_id(_request(marker=""))
 
     assert error.value.code == "MCP_403"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("scheme", "marker", "error_code"), [
+    ("bearer", "public-v1", None),
+    ("bearer", "", "MCP_403"),
+    ("apikey", "public-v1", "AUTH_001"),
+])
+async def test_source_review_submission_uses_authenticated_profile(scheme, marker, error_code):
+    request = _request(marker=marker)
+    request.state.auth_scheme = scheme
+    review_id = str(uuid.uuid4())
+    payload = TenantMCPSourceReviewAnswerRequest(action="keep_current", version="a" * 64)
+    with pytest.raises(ValueError):
+        TenantMCPSourceReviewAnswerRequest(**payload.model_dump(), external_user_id="foreign")
+    with patch("api.routers.mcp.answer_source_review", new_callable=AsyncMock) as answer:
+        if error_code:
+            with pytest.raises(APIError) as raised:
+                await answer_source_review_for_public_tenant_mcp(request, review_id, payload, None, None)
+            assert raised.value.code == error_code
+            answer.assert_not_awaited()
+        else:
+            result = await answer_source_review_for_public_tenant_mcp(request, review_id, payload, None, None)
+            assert result is answer.return_value
+            forwarded = answer.await_args.kwargs
+            assert forwarded["tenant_id"] == request.state.tenant_id
+            assert forwarded["review_id"] == review_id
+            assert forwarded["payload"].model_dump() == {
+                **payload.model_dump(), "external_user_id": _public_tenant_mcp_external_user_id(request),
+            }
 
 
 def test_session_context_request_has_a_small_bounded_default_budget() -> None:
@@ -122,7 +156,37 @@ def test_public_mcp_remember_rejects_unstructured_metadata() -> None:
         )
 
 
-def test_public_mcp_job_status_requires_the_derived_profile_to_own_the_job() -> None:
+def test_explicit_mcp_fields_reuse_native_validation_and_server_identity():
+    quote = "For Birch only, reports are Thursday."
+    declaration = {"property_key": "reports.weekday", "value": "Thursday", "turn_index": 0,
+        "quote": quote, "applicability": {"kind": "context", "namespace": "project", "key": "birch"}}
+    payload = TenantMCPRememberRequest(messages=[{"role": "user", "content": quote}],
+        preference_claims=[declaration])
+    request = _request()
+    with patch("api.routers.mcp.add_memories", new_callable=AsyncMock) as add:
+        asyncio.run(remember_for_public_tenant_mcp(request, SimpleNamespace(), payload,
+            object(), object(), object(), "synthetic-key"))
+    forwarded = add.await_args.kwargs
+    assert forwarded["payload"].preference_claims[0].value == "Thursday"
+    assert forwarded["payload"].external_user_id == _public_tenant_mcp_external_user_id(request)
+    assert forwarded["trusted_submission_kind"] == "mcp_client_assertion"
+    for change in ({"quote": "Not submitted"}, {"value": "Monday"}, {"authority": 100},
+                   {"applicability": {"kind": "context", "key": "birch"}}):
+        with pytest.raises(ValueError):
+            TenantMCPRememberRequest(messages=payload.messages, preference_claims=[{**declaration, **change}])
+    with pytest.raises(ValueError):
+        TenantMCPContextRequest(query="day", external_user_id="foreign")
+    context = TenantMCPContextRequest(query="day", preference_context={
+        "applicability": declaration["applicability"], "property_keys": ["reports.weekday"]})
+    with patch("api.routers.mcp.retrieve_memories", new_callable=AsyncMock) as retrieve:
+        asyncio.run(context_for_public_tenant_mcp(request, context, object(), object(), object(), object(), object()))
+    forwarded_read = retrieve.await_args.kwargs["payload"]
+    assert forwarded_read.external_user_id == _public_tenant_mcp_external_user_id(request)
+    assert forwarded_read.preference_context == context.preference_context
+
+
+@pytest.mark.parametrize("created_count", [0, 1])
+def test_public_mcp_job_status_requires_the_derived_profile_to_own_the_job(created_count) -> None:
     request = _request()
     owned_proxy = SimpleNamespace(id="proxy-own")
     job_id = UUID("9897dc48-6bb3-4d3b-bb16-a23233db2711")
@@ -133,8 +197,8 @@ def test_public_mcp_job_status_requires_the_derived_profile_to_own_the_job() -> 
                 "proxy_user_id": "proxy-own",
                 "job_id": str(job_id),
                 "status": "completed",
-                "memories_created": 1,
-                "result_memory_ids": ["memory-created-by-job"],
+                "memories_created": created_count,
+                "result_memory_ids": ["memory-created-by-job"] if created_count else [],
             }
         )
     )
@@ -150,8 +214,8 @@ def test_public_mcp_job_status_requires_the_derived_profile_to_own_the_job() -> 
     )
 
     assert response.data.job_id == str(job_id)
-    assert response.data.memories_created == 1
-    assert response.data.result_memory_ids == ["memory-created-by-job"]
+    assert response.data.memories_created == created_count
+    assert response.data.result_memory_ids == (["memory-created-by-job"] if created_count else [])
 
 
 def _memory_for_mcp_summary(*, content: str, provenance: dict[str, object]) -> SimpleNamespace:

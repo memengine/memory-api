@@ -25,7 +25,9 @@ from api.services.webhook_service import WebhookService
 from api.settings import get_settings
 
 
-DbSession = Annotated[AsyncSession, Depends(get_db_session)]
+# Endpoints materialize their response before returning; quota response middleware
+# may then need a separate connection. Release this lease before that middleware.
+DbSession = Annotated[AsyncSession, Depends(get_db_session, scope="function")]
 
 
 def require_memory_passport_enabled() -> None:

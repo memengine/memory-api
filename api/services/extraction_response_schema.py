@@ -81,11 +81,13 @@ def _memory_item_schema(*, proposal_confirmation_enabled: bool) -> dict[str, Any
         "content": {
             "type": "string",
             "description": (
-                "For independent conversational claims, copy one complete supporting "
-                "user clause verbatim, or join supporting clauses across user turns "
+                "For independent conversational claims, copy one complete supporting user turn "
+                "verbatim, or join complete supporting user turns "
                 "with newline separators in transcript order. content must equal "
                 "one evidence_spans.quote or that exact joined text, after trimming "
-                "surrounding whitespace. Do not paraphrase, translate "
+                "surrounding whitespace. Do not select only a clause or sentence from a longer "
+                "user turn. If the complete turn is unsuitable or exceeds the quote limit, "
+                "omit the candidate. Do not paraphrase, translate "
                 "or copy English category examples. "
                 "Preserve negation, uncertainty, corrections and time qualifiers."
             ),
@@ -112,7 +114,15 @@ def _memory_item_schema(*, proposal_confirmation_enabled: bool) -> dict[str, Any
                 "type": "object",
                 "properties": {
                     "turn_index": {"type": "integer"},
-                    "quote": {"type": "string", "minLength": 1, "maxLength": 1000},
+                    "quote": {
+                        "type": "string", "minLength": 1, "maxLength": 1000,
+                        "description": (
+                            "Copy the complete supporting user turn verbatim, including all "
+                            "sentences and surrounding qualifications. Do not shorten the turn "
+                            "to a clause. If the complete turn exceeds 1000 characters or is "
+                            "unsuitable, omit the candidate."
+                        ),
+                    },
                 },
                 "required": ["turn_index", "quote"],
                 "additionalProperties": False,

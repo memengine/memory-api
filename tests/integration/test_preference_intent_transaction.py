@@ -39,7 +39,13 @@ from tests.unit.test_preference_intent_contract import intent, reply
 
 sql_scope = _sql_scope
 TEXT = "Use Python instead of C++, and my exam moved to October 18."
-FACT = {"category": "fact", "content": "my exam moved to October 18", "quote": "my exam moved to October 18", "turn_index": 0}
+SEPARATE_TURN_FACT = {"category": "fact", "content": "my exam moved to October 18", "quote": "my exam moved to October 18", "turn_index": 1}
+# Preserve the single-turn fixture imported by unrelated integration modules.
+FACT = {**SEPARATE_TURN_FACT, "turn_index": 0}
+
+# Transaction fixtures use complete user turns for each independently bound lane.
+MESSAGES = [{"role": "user", "content": intent()["quote"]},
+            {"role": "user", "content": SEPARATE_TURN_FACT["content"]}]
 
 
 @pytest.fixture(autouse=True)
@@ -56,9 +62,9 @@ def forbid_real_providers(monkeypatch):
 
 def prepare(scope, raw=None, *, text=TEXT, service=None):
     service = service or PreferenceIntentTransactionService(scope.factory)
-    job_id = job(scope, messages=[{"role": "user", "content": text}], external_conversation_id="intent-transaction-chat")
+    job_id = job(scope, messages=MESSAGES if text == TEXT else [{"role": "user", "content": t} for t in (text if isinstance(text, list) else [text])], external_conversation_id="intent-transaction-chat")
     captured = service.capture(**args(scope, job_id))
-    admitted = service.admit(raw or reply(nonpreferences=[FACT]), **args(scope, job_id), capture_id=captured.capture_id)
+    admitted = service.admit(raw or reply(nonpreferences=[SEPARATE_TURN_FACT]), **args(scope, job_id), capture_id=captured.capture_id)
     return service, job_id, admitted
 
 
@@ -77,7 +83,7 @@ def pending(scope, job_id):
         return list(session.scalars(select(PendingExtractionCandidate).where(PendingExtractionCandidate.extraction_job_id == job_id)))
 
 
-def test_mixed_preference_correction_and_fact_are_atomic_and_retry_stable(sql_scope, monkeypatch):
+def test_separate_turn_preference_and_fact_are_atomic_and_retry_stable(sql_scope, monkeypatch):
     target = seed(sql_scope, monkeypatch)
     service, job_id, admitted = prepare(sql_scope)
     before = counts(sql_scope)
@@ -92,7 +98,7 @@ def test_mixed_preference_correction_and_fact_are_atomic_and_retry_stable(sql_sc
         assert new.metadata_json["provenance"]["external_conversation_id"] == "intent-transaction-chat"
         assert session.get(Conversation, admitted.source_conversation_id).processing_status.value == "done"
     rows = pending(sql_scope, job_id)
-    assert len(rows) == 1 and rows[0].content == FACT["content"] and rows[0].status == "pending"
+    assert len(rows) == 1 and rows[0].content == SEPARATE_TURN_FACT["content"] and rows[0].status == "pending"
     assert rows[0].metadata_json["extraction_evidence"]["source_review"]["kind"] == "restate_source"
     assert counts(sql_scope) != before
     after = counts(sql_scope), read(sql_scope), conversation_count(sql_scope), rows[0].reinforcement_count
@@ -189,7 +195,7 @@ def test_stale_or_unavailable_inputs_never_rebind(sql_scope, monkeypatch, change
     if change in {"target", "authority"}:
         result = apply(sql_scope, service, job_id, record)
         assert not result.receipt.created_memory_ids and sum(result.receipt.rejected.values()) == 1
-        assert pending(sql_scope, job_id)[0].content == FACT["content"]
+        assert pending(sql_scope, job_id)[0].content == SEPARATE_TURN_FACT["content"]
     else:
         with pytest.raises(PreferenceAdmissionUnavailable):
             service.apply(**call_args, capture_id=record.capture_id, embeddings={intent()["quote"]: _embedding("x")})
@@ -214,9 +220,9 @@ def test_new_declaration_and_choice_share_one_atomic_receipt(sql_scope, monkeypa
     seed(sql_scope, monkeypatch)
     raw = reply([
         intent(property_key="answer.detail", value="Short", quote="Short answers by default"),
-        intent(action="withhold", value=None, quote="I cannot decide the language default"),
+        intent(action="withhold", value=None, quote="I cannot decide the language default", turn_index=1),
     ])
-    text = "Short answers by default. I cannot decide the language default."
+    text = ["Short answers by default", "I cannot decide the language default"]
     service, job_id, record = prepare(sql_scope, raw, text=text)
     before = counts(sql_scope), read(sql_scope)
     with monkeypatch.context() as patch:
@@ -308,8 +314,8 @@ def test_protected_authority_at_capture_is_not_downgraded(sql_scope, monkeypatch
 
 def test_review_capacity_outcome_preserves_the_entire_fixed_reply(sql_scope, monkeypatch):
     monkeypatch.setattr(get_settings(), "source_review_profile_row_limit", 1)
-    extra = {"content": "my meeting is tomorrow", "quote": "my meeting is tomorrow", "turn_index": 0, "category": "fact"}
-    service, job_id, record = prepare(sql_scope, reply([], [FACT, extra]), text=TEXT + " my meeting is tomorrow")
+    extra = {"content": "my meeting is tomorrow", "quote": "my meeting is tomorrow", "turn_index": 2, "category": "fact"}
+    service, job_id, record = prepare(sql_scope, reply([], [SEPARATE_TURN_FACT, extra]), text=[intent()["quote"], SEPARATE_TURN_FACT["content"], extra["content"]])
     result = service.apply(**args(sql_scope, job_id), capture_id=record.capture_id)
     assert result.reply == record.reply
     assert result.receipt.deferred_facts == 2
@@ -368,7 +374,7 @@ def test_public_job_status_does_not_expose_runtime_decision(sql_scope):
     result = asyncio.run(get_status())
     assert result["job_id"] == str(job_id)
     assert "preference_intent_admission" not in result and "preference_intent_admission_envelope" not in result
-    assert intent()["quote"] not in str(result) and FACT["content"] not in str(result)
+    assert intent()["quote"] not in str(result) and SEPARATE_TURN_FACT["content"] not in str(result)
 
 
 @pytest.mark.parametrize("invalid", ["foreign_tenant", "foreign_profile", "source_event", "disabled"])

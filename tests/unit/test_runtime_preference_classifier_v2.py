@@ -103,11 +103,21 @@ def test_v2_still_rejects_untrusted_role_or_source_evidence(role, kind):
     assert len(model.calls) == 1
 
 
-def test_v2_keeps_mixed_update_while_not_fabricating_recall_findings():
+def test_v2_rejects_partial_mixed_fact_and_keeps_complete_separate_turns():
     text = "Which language was stored? Use Python instead of C++, and my exam moved to October 18."
     raw = reply(nonpreferences=[{"content": "my exam moved to October 18", "category": "fact",
         "turn_index": 0, "quote": "my exam moved to October 18"}])
-    parsed = classify_intents(record(), [{"role": "user", "content": text}], Model(json.dumps(raw)), contract_version=2)
+    model = Model(json.dumps(raw))
+    with pytest.raises(PreferenceAdmissionUnavailable, match="intent_response_invalid"):
+        classify_intents(record(), [{"role": "user", "content": text}], model, contract_version=2)
+    assert len(model.calls) == 1  # No retry or fabricated empty success.
+
+    fact = "my exam moved to October 18"
+    supported = reply(nonpreferences=[{"content": fact, "category": "fact", "turn_index": 1, "quote": fact}])
+    parsed = classify_intents(record(), [
+        {"role": "user", "content": intent()["quote"]},
+        {"role": "user", "content": fact},
+    ], Model(json.dumps(supported)), contract_version=2)
     assert parsed.preferences[0].value == "Python" and len(parsed.nonpreferences) == 1
 
 
@@ -180,7 +190,7 @@ def test_v1_value_write_still_uses_original_declaration_path(action):
     assert len(batch.declarations) == 1 and not batch.question_reviews
 
 
-def test_frozen_development_inventory_is_representable_without_value_activation():
+def test_development_inventory_preserves_full_turn_refusal_without_value_activation():
     from api.services.preference_intent_contract import bind_preference_intents
     path = Path(__file__).resolve().parents[2] / "benchmarks/internal/datasets/governed_memory/development/recall_operations_v2_v1.json"
     cases = json.loads(path.read_text(encoding="utf-8"))["cases"]
@@ -201,6 +211,14 @@ def test_frozen_development_inventory_is_representable_without_value_activation(
         data = record()
         messages = [{"role":"user","source_kind":"client_assertion","content":case["text"]}]
         model = Model(json.dumps(reply(prefs, facts), ensure_ascii=False))
+        if case["family"] == "mixed":
+            # These public development fixtures ask for a partial nonpreference
+            # clause of a longer turn. The existing full-turn rule rejects it;
+            # do not claim representability or silently rewrite the dataset.
+            with pytest.raises(PreferenceAdmissionUnavailable, match="intent_response_invalid"):
+                classify_intents(data, messages, model, contract_version=2)
+            assert len(model.calls) == 1
+            continue
         parsed = classify_intents(data, messages, model, contract_version=2)
         batch = bind_preference_intents(parsed, snapshot=data.snapshot, messages=messages,
             source_conversation_id=data.source_conversation_id, review_first=True)

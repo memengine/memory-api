@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from api.db.models import AuditLog, Memory, MemoryClaim, PendingExtractionCandidate
 from api.services import preference_confirmation_service as reviews
+from api.services.preference_intent_admission_service import PreferenceAdmissionUnavailable
 from api.services.runtime_preference_worker import RuntimePreferenceWorker
 from tests.integration.test_source_decision_postgres import sql_scope as _scope, _embedding
 from tests.integration.test_turn_preparation import turn_http as _http, body
@@ -371,7 +372,7 @@ def test_confirmation_partial_index_bounds_owner_read(sql_scope):
         assert "Seq Scan" not in json.dumps(plan["Plan"])
 
 
-def test_v2_mixed_turn_updates_fact_but_keeps_preference_pending(sql_scope, turn_http):
+def test_v2_mixed_partial_fact_is_rejected_without_any_activation(sql_scope, turn_http):
     from tests.integration.test_preference_fact_transaction import fact
     from tests.integration.test_source_decision_postgres import _decision
     fact_quote = "my exam moved to October 18"
@@ -389,20 +390,15 @@ def test_v2_mixed_turn_updates_fact_but_keeps_preference_pending(sql_scope, turn
             embeddings = Embeddings()
             worker = RuntimePreferenceWorker(sql_scope.factory, llm_service=model, embedding_service=embeddings,
                 cache_service=Cache(), contract_version=2)
-            result = await asyncio.to_thread(worker.process, uuid.UUID(accepted.json()["admission"]["job_id"]))
-            assert result["memories_created"] == 1  # The unrelated fact, not the preference.
-            assert embeddings.calls == [fact_quote]
+            # A partial fact quote in a mixed turn cannot pass full-turn evidence.
+            # This unsupported input must fail closed, not activate a fact or preference.
+            with pytest.raises(PreferenceAdmissionUnavailable, match="intent_response_invalid"):
+                await asyncio.to_thread(worker.process, uuid.UUID(accepted.json()["admission"]["job_id"]))
+            assert embeddings.calls == [] and len(model.calls) == 1
             assert identity(snapshot_read(sql_scope)).target.memory_id == old_preference_id
             async with sessions() as session:
-                assert (await session.get(Memory, old_fact_id)).is_archived
-                created = await session.get(Memory, uuid.UUID(result["stored_memories"][0]["id"]))
-                assert created.content == fact_quote and created.category.value == "fact"
-                current_fact_id = created.id
-            rows, visibility, _ = await asyncio.to_thread(read, sql_scope,
-                [old_preference_id, current_fact_id], context=preference_context())
-            assert [row.content for row in rows] == [fact_quote]
-            assert visibility.scope == "affected_context"
+                assert not (await session.get(Memory, old_fact_id)).is_archived
+                assert not (await session.get(Memory, old_preference_id)).is_archived
             listed = await client.get("/v1/memories/preference-reviews", params={"external_user_id":sql_scope.external_id})
-            assert listed.status_code == 200 and len(listed.json()["data"]) == 1
-            assert listed.json()["data"][0]["current_value"] == "C++"
+            assert listed.status_code == 200 and listed.json()["data"] == []
     asyncio.run(exercise())

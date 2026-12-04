@@ -116,7 +116,8 @@ def test_primary_parser_expands_only_exact_subclauses_to_complete_verified_quote
     ],
 )
 def test_source_quotes_preserve_script_and_derive_exact_offsets(claim: str) -> None:
-    prefix = "👋 Context. "
+    # Surrounding whitespace is permitted without dropping source context.
+    prefix = "\n  "
     source = prefix + claim
     evidence = ExtractionService._validated_user_evidence(
         _candidate(claim),
@@ -136,6 +137,60 @@ def test_source_quotes_preserve_script_and_derive_exact_offsets(claim: str) -> N
     assert span["quote_sha256"] == hashlib.sha256(claim.encode("utf-8")).hexdigest()
     assert span["offset_unit"] == "unicode_code_point"
     assert "quote" not in span
+
+
+@pytest.mark.parametrize("source,fragment,full_source_allowed", [
+    ("Synthetic local MCP test only: for my test project Cedar Lantern 1211, I want progress reports every Thursday.",
+     "I want progress reports every Thursday.", True),
+    ("For project A, send reports Thursday.", "send reports Thursday.", True),
+    ("For project B, send reports Monday.", "send reports Monday.", True),
+    ("Send reports Friday, replacing Thursday for project A only.", "Send reports Friday", True),
+    ("Send reports Thursday by default, except Monday for project A.", "Send reports Thursday by default", True),
+    ("If the pilot starts, I want reports Thursday.", "I want reports Thursday.", True),
+    ("Do not change the default: reports Thursday applies only to project A.", "reports Thursday applies only to project A.", False),
+    ("मेरे परियोजना देवदार के लिए, मुझे गुरुवार को रिपोर्ट चाहिए।", "मुझे गुरुवार को रिपोर्ट चाहिए।", True),
+    ("Mujhe Thursday ko reports chahiye, sirf project Devdar ke liye.", "Mujhe Thursday ko reports chahiye", True),
+    ("I want reports Thursday. The project for this request is still undecided.", "I want reports Thursday.", True),
+])
+def test_partial_turn_cannot_silently_remove_qualifying_context(source, fragment, full_source_allowed):
+    evidence, reason = ExtractionService._validate_user_evidence(
+        _candidate(fragment), [{"role": "user", "content": source}], [0],
+        "direct_user_statement", evidence_spans=[{"turn_index": 0, "quote": fragment}],
+    )
+    assert evidence == {}
+    assert reason == "incomplete_source_context"
+
+    service = ExtractionService(llm_service=SimpleNamespace())
+    payload = {"memories": [{
+        "content": fragment, "category": "preference", "importance_score": 5,
+        "confidence": 0.9, "claim_state": "asserted", "reasoning": "Synthetic context check.",
+        "evidence_turns": [0], "evidence_relation": "direct_user_statement",
+        "evidence_spans": [{"turn_index": 0, "quote": fragment}], "proposal_turn": None,
+    }], "nothing_to_extract": False}
+    reasons = {}
+    kept, pending, filtered, _, _ = service._parse_and_validate_response(
+        json.dumps(payload), messages=[{"role": "user", "content": source}],
+        evidence_context={"extractor_version": "source-evidence-v2"},
+        evidence_rejection_counts=reasons,
+    )
+    assert kept == [] and pending == [] and filtered == 1
+    assert reasons == {"incomplete_source_context": 1}
+
+    # Complete source quotation retains the original qualification verbatim.
+    payload["memories"][0]["evidence_spans"][0]["quote"] = source
+    kept, pending, filtered, _, _ = service._parse_and_validate_response(
+        json.dumps(payload), messages=[{"role": "user", "content": source}],
+        evidence_context={"extractor_version": "source-evidence-v2"},
+    )
+    if not full_source_allowed:
+        # Preserve the existing explicit-denial policy even with a complete quote.
+        assert kept == [] and pending == [] and filtered == 1
+        return
+    assert [item.content for item in kept] == [source]
+    assert pending == [] and filtered == 0
+    span = kept[0].validated_evidence["source_spans"][0]
+    assert span["start_char"] == 0 and span["end_char"] == len(source)
+    assert kept[0].validated_evidence["authority"]["level"] == 20
 
 
 @pytest.mark.parametrize(

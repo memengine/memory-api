@@ -93,7 +93,8 @@ def test_uncertainty_never_activates(commitment, scope):
 
 
 @pytest.mark.asyncio
-async def test_disabled_contract_rejects_before_queue_or_retrieval(monkeypatch):
+@pytest.mark.parametrize("lane", [None, "mcp_client_assertion"])
+async def test_disabled_contract_rejects_before_queue_or_retrieval(monkeypatch, lane):
     monkeypatch.setattr(get_settings(), "explicit_preference_claims_enabled", False)
     request = SimpleNamespace()
     service, proxies, quality = AsyncMock(), AsyncMock(), AsyncMock()
@@ -101,7 +102,8 @@ async def test_disabled_contract_rejects_before_queue_or_retrieval(monkeypatch):
         external_user_id="u", messages=[{"content": claim().quote}], preference_claims=[claim()],
     )
     with pytest.raises(APIError) as add_error:
-        await add_memories(request, SimpleNamespace(), payload, service, proxies, quality, tenant_id="t", idempotency_key=None)
+        await add_memories(request, SimpleNamespace(), payload, service, proxies, quality,
+            tenant_id="t", idempotency_key=None, trusted_submission_kind=lane)
     assert add_error.value.status_code == 409
     service.queue_memory_add.assert_not_called()
     proxies.resolve.assert_not_called()
@@ -117,11 +119,11 @@ async def test_disabled_contract_rejects_before_queue_or_retrieval(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_mcp_lane_cannot_enable_explicit_preferences(monkeypatch):
+async def test_unrecognized_trusted_lane_cannot_enable_explicit_preferences(monkeypatch):
     monkeypatch.setattr(get_settings(), "explicit_preference_claims_enabled", True)
     with pytest.raises(APIError):
         await add_memories(
             SimpleNamespace(), SimpleNamespace(), MemoryAddRequest(external_user_id="u", messages=[{"content": claim().quote}], preference_claims=[claim()]),
             AsyncMock(), AsyncMock(), AsyncMock(), tenant_id="t", idempotency_key=None,
-            trusted_submission_kind="mcp_client_assertion",
+            trusted_submission_kind="unrecognized_submission",
         )
