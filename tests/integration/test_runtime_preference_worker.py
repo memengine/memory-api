@@ -23,7 +23,7 @@ from tests.integration.test_preference_choice_operations import counts, read
 from tests.integration.test_preference_choice_policy import read_decisions
 from tests.integration.test_preference_fact_transaction import Model, fact
 from tests.integration.test_preference_intent_admission import args, job
-from tests.integration.test_preference_intent_transaction import FACT, TEXT, MESSAGES
+from tests.integration.test_preference_intent_transaction import SEPARATE_TURN_FACT as FACT, TEXT, MESSAGES
 from tests.integration.test_preference_intent_transaction import (
     forbid_real_providers as _forbid,
 )

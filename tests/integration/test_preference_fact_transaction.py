@@ -26,7 +26,7 @@ from api.tasks.extraction_tasks import (
 from tests.integration.test_preference_choice_operations import counts, read
 from tests.integration.test_preference_intent_admission import args, job
 from tests.integration.test_preference_intent_transaction import (
-    FACT,
+    SEPARATE_TURN_FACT as FACT,
     TEXT,
     MESSAGES,
     pending,
