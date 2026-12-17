@@ -4,7 +4,7 @@ import io
 import sys
 import uuid
 from pathlib import Path
-
+from types import SimpleNamespace
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -57,6 +57,36 @@ def test_retryable_failed_job_is_polled_under_the_same_id(monkeypatch):
     assert example.wait_for_job("http://127.0.0.1:18000", "synthetic-key", "job") == {"status": "completed"}
     assert len(seen) == 2
     assert all(args[2:] == ("GET", "/v1/memories/jobs/job") for args in seen)
+
+
+def test_timed_out_job_poll_raises_without_resubmitting(monkeypatch):
+    now = [0.0]
+    sleeps = []
+    seen = []
+
+    def monotonic():
+        return now[0]
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    def call(base, key, method, path, body=None, **kwargs):
+        seen.append((base, key, method, path, body))
+        return {"data": {"status": "failed"}}
+
+    monkeypatch.setattr(example, "time", SimpleNamespace(monotonic=monotonic, sleep=sleep))
+    monkeypatch.setattr(example, "call", call)
+
+    with pytest.raises(TimeoutError, match="do not resubmit"):
+        example.wait_for_job("http://127.0.0.1:18000", "synthetic-key", "job-123", timeout=5)
+
+    assert seen
+    assert all(base == "http://127.0.0.1:18000" for base, *_ in seen)
+    assert all(key == "synthetic-key" for _, key, *_ in seen)
+    assert all(method == "GET" for _, _, method, *_ in seen)
+    assert all(path == "/v1/memories/jobs/job-123" for _, _, _, path, _ in seen)
+    assert sleeps == [2, 2, 2]
 
 
 def test_container_build_context_is_an_allowlist_without_local_keys_or_evidence():
