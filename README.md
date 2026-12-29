@@ -1,5 +1,8 @@
 # MemoryOS
 
+For reliable preference corrections, use the [explicit, version-bound correction flow](docs/explicit-correction.md). Automatic correction from chat wording is not supported for this release. Backend enablement and application configuration are required; queued is not applied.
+
+
 **Memory for AI agents that tracks what changed and where it came from.**
 
 Information changes between conversations. Updates from different services can disagree. An agent needs relevant records, their sources, and a way to recognize when affected context is not ready to use.

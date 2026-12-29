@@ -1,5 +1,8 @@
 # MemoryOS Python SDK
 
+For preference updates, use the [explicit correction contract](../../docs/explicit-correction.md). Supply the operation, property, value, scope and replacement binding through the typed fields. SDK transport does not infer a correction or enable the backend feature. Ordinary `add()` ingestion is not a reliable automatic-correction path.
+
+
 ```bash
 pip install memoryo-sdk==0.1.2
 ```

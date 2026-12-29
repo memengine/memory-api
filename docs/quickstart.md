@@ -1,5 +1,8 @@
 # Quickstart
 
+For changing a saved preference, follow [explicit correction](explicit-correction.md). This ingestion quickstart does not guarantee automatic correction from conversation.
+
+
 <!-- TODO: Re-run the examples against the provider-backed beta before claiming live verification. -->
 
 ## 1. Start the API
