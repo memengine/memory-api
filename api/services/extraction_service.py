@@ -2928,6 +2928,16 @@ class ExtractionService:
     ) -> bool:
         if category not in {"preference", "procedure", "goal", "fact"}:
             return False
+        # Reject an explicit leading single-use limit even when the provider
+        # labels the instruction a high-confidence preference. This is only a
+        # refusal guard, not a general durability classifier or scope inference.
+        # Match source content, not a model's mention of such wording in reasoning.
+        if re.match(
+            r"^\s*for\s+this\s+(?:conversation|session|response|turn)\s+only\s*[,;:\u2014\u2013-]",
+            content,
+            re.IGNORECASE,
+        ):
+            return True
         combined = f"{content}\n{reasoning}"
         return any(
             pattern.search(combined) for pattern in TEMPORARY_SESSION_MEMORY_PATTERNS
