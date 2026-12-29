@@ -1436,11 +1436,14 @@ def run_extraction_pipeline(
     configured_live_confirmation = bool(
         getattr(settings, "phase3a_confirmation_enabled", False)
     )
-    extractor = extractor or ExtractionService(
-        client=client,
-        proposal_confirmation_enabled=configured_live_confirmation,
-    )
-    live_confirmation_enabled = bool(
+    # Typed declarations bypass linguistic extraction and proposal interpretation.
+    # Do not require an unused provider credential before reaching that branch.
+    if not explicit_preferences:
+        extractor = extractor or ExtractionService(
+            client=client,
+            proposal_confirmation_enabled=configured_live_confirmation,
+        )
+    live_confirmation_enabled = not explicit_preferences and bool(
         getattr(
             extractor,
             "proposal_confirmation_enabled",
