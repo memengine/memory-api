@@ -10,7 +10,7 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [
-    { name = "MemoryO", email = "support@memoryo.dev" },
+    { name = "MemoryOS", email = "support@memoryo.dev" },
 ]
 requires-python = ">=3.11"
 keywords = ["ai", "agents", "memory", "governance", "provenance", "sdk"]
