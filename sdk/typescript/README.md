@@ -112,6 +112,16 @@ await mem.add(
 
 Production teams should also bind dedicated API keys to those writers. Then Billing, Support, CRM, and other services can have different authority rules without changing the basic SDK flow.
 
+### Replaying Billing webhooks safely
+
+When a Billing webhook is retried, pass the upstream event ID as `idempotencyKey` so the SDK sends the same `Idempotency-Key` HTTP header on every delivery.
+
+See [`examples/billing_webhook_replay.ts`](examples/billing_webhook_replay.ts) for a self-contained offline example using a synthetic event and mocked `fetch`:
+
+```bash
+npx tsx examples/billing_webhook_replay.ts
+```
+
 ## Webhook Signature Verification
 
 ```ts
