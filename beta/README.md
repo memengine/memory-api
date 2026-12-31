@@ -40,7 +40,7 @@ dc exec api python beta/bootstrap.py --create
 dc cp api:/tmp/beta-credentials.local.json beta/credentials.local.json
 ```
 
-Copy the printed tenant ID into `LOCAL_VECTOR_TENANT_ID` in `beta/beta.env`, then start the publisher.
+Copy the printed tenant ID into `LOCAL_VECTOR_TENANT_ID` in `beta/beta.env` as a plain unquoted value, then start the publisher.
 
 ```text
 dc --profile publisher up -d publisher
