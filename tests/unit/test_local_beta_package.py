@@ -2,6 +2,7 @@
 import importlib.util
 import io
 import sys
+import types
 import uuid
 from pathlib import Path
 
@@ -131,3 +132,28 @@ def test_preview_requires_target_when_candidate_provided(monkeypatch):
     with pytest.raises(SystemExit) as error:
         example.main()
     assert error.value.code == 2
+
+
+def _load_publisher(monkeypatch):
+    """Load the publisher module with a stubbed Celery app; no live broker is needed."""
+    stub = types.ModuleType("api.celery_app")
+    stub.celery_app = object()
+    monkeypatch.setitem(sys.modules, "api.celery_app", stub)
+    spec = importlib.util.spec_from_file_location("local_beta_publisher", ROOT / "beta" / "local_vector_publisher.py")
+    publisher = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(publisher)
+    return publisher
+
+
+def test_publisher_accepts_the_unquoted_tenant_id_the_bootstrap_prints(monkeypatch):
+    publisher = _load_publisher(monkeypatch)
+    monkeypatch.setenv("LOCAL_VECTOR_TENANT_ID", "9f1c2a7e-3b4d-4a5e-8c9d-0e1f2a3b4c5d")
+    assert publisher.read_tenant_id() == "9f1c2a7e-3b4d-4a5e-8c9d-0e1f2a3b4c5d"
+
+
+def test_publisher_reports_a_clear_error_for_a_missing_or_malformed_tenant_id(monkeypatch):
+    publisher = _load_publisher(monkeypatch)
+    for value in ("", "not-a-tenant"):
+        monkeypatch.setenv("LOCAL_VECTOR_TENANT_ID", value)
+        with pytest.raises(RuntimeError, match="LOCAL_VECTOR_TENANT_ID"):
+            publisher.read_tenant_id()
