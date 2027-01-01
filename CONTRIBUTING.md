@@ -24,6 +24,12 @@ For native Windows commands and broader checks, see the
 
 ## Your first contribution
 
+For Winter of Code 6.0, follow the [WoC contributor guide](docs/WINTER_OF_CODE_6.md).
+WoC issues require mentor assignment before implementation, generally one assigned
+issue at a time. Larger design tasks require discussion first. These programme
+rules supplement the engineering and security requirements below; they do not
+change the workflow for unrelated contributions.
+
 1. Choose an [open issue](https://github.com/memengine/memory-api/issues) or
    describe the problem in a new one. Small typo fixes can go straight to a PR.
 2. Fork, clone and create a focused branch.

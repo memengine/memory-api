@@ -80,6 +80,11 @@ Review routing depends on the correction and its scope. Use source evidence and 
 
 ## Ways to contribute
 
+**Winter of Code 6.0:** MemoryOS is a mentoring organisation. Read the
+[MemoryOS WoC guide](docs/WINTER_OF_CODE_6.md) for the API-only scope, assignment
+process and weekly progress expectations, then explore the
+[WoC issues](https://github.com/memengine/memory-api/issues?q=is%3Aissue%20is%3Aopen%20label%3Awoc-6.0).
+
 - **Try a fresh clone.** Report your OS, tool versions, the first blocked step, and sanitized output.
 - **Pick a [good first issue](https://github.com/memengine/memory-api/labels/good%20first%20issue).** Start with setup docs, a small SDK example, or a focused regression.
 - **Share a [memory failure report](https://github.com/memengine/memory-api/issues/new?template=memory_failure_report.md).** Describe what went stale, which source should win, and how your application handles it today.
